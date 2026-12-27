@@ -251,6 +251,71 @@ def test_runs_are_started_after_a_passed_check(monkeypatch, results):
     )
 
 
+@pytest.mark.parametrize("record", [True, False])
+def test_other_datasets_are_run_without_pcb1(monkeypatch, results, capsys, record):
+    """PCB1 is left out if its data are not confirmed, before or at its start."""
+    plan = {(name, 10): [42] for name in ("bottle", "pcb1", "wood")}
+    plan[("pcb1", 25)] = [42]
+    monkeypatch.setattr(check, "planned_runs", lambda: plan)
+    if record:  # the check has passed, but benchmark/run.py refuses the dataset
+        monkeypatch.setattr(check, "confirm_dataset", lambda *_: {})
+    started = []
+
+    def start(command, **_):
+        started.append(command[3])
+        return SimpleNamespace(returncode=3 if command[3] == "pcb1" else 0)
+
+    monkeypatch.setattr(check.subprocess, "run", start)
+    results()
+    check.main(["compare"])
+    assert check.main(["run"]) == 3
+    assert started == ["bottle", *(["pcb1"] if record else []), "wood"]
+    assert "NOT RUN: pcb1" in capsys.readouterr().out
+
+
+def test_other_errors_stop_the_runs(monkeypatch, results):
+    monkeypatch.setattr(
+        check, "planned_runs", lambda: {("bottle", 10): [42], ("wood", 10): [42]}
+    )
+    started = []
+    monkeypatch.setattr(
+        check.subprocess,
+        "run",
+        lambda command, **_: started.append(command) or SimpleNamespace(returncode=2),
+    )
+    results()
+    check.main(["compare"])
+    assert check.main(["run"]) == 2 and len(started) == 1
+
+
+def test_estimate_and_curves_leave_out_refused_datasets(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(check, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(check, "CHECK_DIR", tmp_path / "reference_check")
+    monkeypatch.setattr(
+        check, "planned_runs", lambda: {("pcb1", 804): [42], ("wood", 197): [42]}
+    )
+    monkeypatch.setattr(check, "_split_arguments", lambda *_: [])
+    started = []
+
+    def execute(command, log):
+        started.append(log.stem)
+        value = {"epoch_s": 22.5, "n_train": 197, "epochs": 160, "auroc": [0.9]}
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.with_suffix(".json").write_text(json.dumps(value))
+
+    monkeypatch.setattr(check, "execute", execute)
+    assert check.main(["estimate"]) == 0
+    assert started == ["wood"]
+    output = capsys.readouterr().out
+    assert "All 1 runs: 1.0 h" in output and "Without pcb1" in output
+
+    run = tmp_path / "experiments_v2/wood/simplenet/mode=baseline/n_train=197/seed=42"
+    run.mkdir(parents=True)
+    (run / "results.json").write_text('{"metrics": {"auroc": 0.9}}')
+    assert check.main(["curve"]) == 0
+    assert started == ["wood", "wood"]
+
+
 # ── Planned runs ─────────────────────────────────────────────────────────────
 
 

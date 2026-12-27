@@ -18,6 +18,10 @@ Examples:
     python benchmark/run.py --dataset wood --all-models --aggregate-only
 
 Settings that are not given come from benchmark/config.yaml.
+
+Exit code: 0 success, 1 a run failed, 2 nothing started or benchmark stopped,
+3 this dataset is refused, because its data are not confirmed to be those of the
+original benchmark; other datasets can still be run.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from benchmark.orchestrator import (
     run_benchmark,
 )
 from benchmark.provenance import ProvenanceError
+from benchmark.reference_data import ReferenceDataError
 from shared.aggregate import format_latex_row
 from shared.dataset_registry import DATASET_CONFIGS, get_dataset_config
 from shared.dataset_schema import (
@@ -53,6 +58,7 @@ from shared.dataset_schema import (
 from shared.split_manager import SplitExistsError
 
 DEFAULT_CONFIG = REPO_ROOT / "benchmark" / "config.yaml"
+DATASET_REFUSED = 3  # exit code
 
 SUMMARY_KEYS = (
     "auroc",
@@ -168,6 +174,7 @@ def main(argv: List[str] | None = None) -> int:
         warmup_iterations=cfg["profiling"]["warmup_iterations"],
         measured_iterations=cfg["profiling"]["measured_iterations"],
         overwrite_splits=args.overwrite_splits,
+        reference_data_required=tuple(cfg["reference_data_required"]),
     )
 
     try:
@@ -197,6 +204,9 @@ def main(argv: List[str] | None = None) -> int:
                 threshold_quantile_p=cfg["threshold_quantile_p"],
                 settings=settings,
             )
+    except ReferenceDataError as error:
+        print(f"NOT STARTED: {error}", file=sys.stderr)
+        return DATASET_REFUSED
     except (
         DatasetValidationError,
         FileNotFoundError,

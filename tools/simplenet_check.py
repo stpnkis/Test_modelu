@@ -14,6 +14,8 @@ Reference check and complete runs of SimpleNet (host side).
 benchmark: same data, seed and configuration (``run.sh``). ``compare`` checks the
 criterion that was fixed before the runs. ``run`` starts the 42 benchmark runs of
 SimpleNet and refuses to do so until the check has passed for the current code.
+A dataset whose data are not confirmed (see tools/check_reference_data.py) is left out,
+the others are run; the exit code is then 3.
 
 Everything except the benchmark runs is stored in ``reference_check/``.
 """
@@ -28,7 +30,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
 
 import yaml
 
@@ -36,6 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from benchmark.gpu_guard import check_gpu_free
+from benchmark.reference_data import ReferenceDataError, confirm_dataset
+from benchmark.run import DATASET_REFUSED
 from shared.dataset_registry import DATASET_CONFIGS
 from shared.fingerprint import sha256_file, sha256_json
 from tools.compare_results import find_runs
@@ -312,6 +316,18 @@ def benchmark_command(dataset: str, n_train: int, seeds: List[int]) -> List[str]
     ]
 
 
+def refused_datasets() -> Dict[str, str]:
+    """Return the planned datasets that must not be run and the reasons."""
+    refused = {}
+    for dataset in dict.fromkeys(dataset for dataset, _ in planned_runs()):
+        if dataset in CONFIG["reference_data_required"]:
+            try:
+                confirm_dataset(REPO_ROOT, dataset)
+            except ReferenceDataError as error:
+                refused[dataset] = str(error)
+    return refused
+
+
 def run_all(args: argparse.Namespace) -> int:
     groups = planned_runs()
     for (dataset, n_train), seeds in groups.items():
@@ -320,22 +336,35 @@ def run_all(args: argparse.Namespace) -> int:
     problem = gate_problem()
     if problem:
         print(f"\nThe runs are not started: {problem}.")
+    refused = refused_datasets()
+    for dataset, reason in refused.items():
+        print(f"\nWithout {dataset}: {reason}")
     if args.dry_run or problem:
         return 0 if args.dry_run else 2
     for (dataset, n_train), seeds in groups.items():
+        if dataset in refused:
+            continue
         command = benchmark_command(dataset, n_train, seeds)
         print("\n" + shlex.join(command), flush=True)
         code = subprocess.run(command, cwd=REPO_ROOT).returncode
-        if code != 0:
+        if code == DATASET_REFUSED:
+            refused[dataset] = "refused by benchmark/run.py, see the message above"
+        elif code != 0:
             print("Stopped. Solve the problem and start the same command again.")
             return code
-    return 0
+    for dataset, reason in refused.items():
+        print(f"\nNOT RUN: {dataset}. {reason}\nAll other runs are finished.")
+    return DATASET_REFUSED if refused else 0
 
 
-def _main_sizes() -> Dict[str, int]:
-    """Return the training size of the main run of every planned dataset."""
+def _main_sizes(refused: Iterable[str]) -> Dict[str, int]:
+    """Return the training size of the main run of every dataset to be run."""
     datasets = dict.fromkeys(dataset for dataset, _ in planned_runs())
-    return {dataset: DATASET_CONFIGS[dataset].main_train_ok for dataset in datasets}
+    return {
+        dataset: DATASET_CONFIGS[dataset].main_train_ok
+        for dataset in datasets
+        if dataset not in refused
+    }
 
 
 def _split_arguments(dataset: str, n_train: int) -> List[str]:
@@ -352,6 +381,8 @@ def total_hours(times: Dict[str, Dict[str, Any]]) -> Dict[str, float]:
     """Estimate the training time of all runs; it grows with the number of images."""
     hours: Dict[str, float] = {}
     for (dataset, n_train), seeds in planned_runs().items():
+        if dataset not in times:
+            continue
         entry = times[dataset]
         seconds = entry["epoch_s"] * n_train / entry["n_train"] * entry["epochs"]
         hours[dataset] = hours.get(dataset, 0.0) + len(seeds) * seconds / 3600
@@ -359,8 +390,8 @@ def total_hours(times: Dict[str, Dict[str, Any]]) -> Dict[str, float]:
 
 
 def estimate(args: argparse.Namespace) -> int:
-    times = {}
-    for dataset, n_train in _main_sizes().items():
+    times, refused = {}, refused_datasets()
+    for dataset, n_train in _main_sizes(refused).items():
         path = CHECK_DIR / "epoch_times" / f"{dataset}.json"
         if not path.exists():
             arguments = _split_arguments(dataset, n_train)
@@ -373,26 +404,30 @@ def estimate(args: argparse.Namespace) -> int:
         print(
             f"{dataset:<8} {times[dataset]['epoch_s']:8.1f} s per epoch {value:8.1f} h"
         )
-    count = sum(map(len, planned_runs().values()))
+    count = sum(len(seeds) for (d, _), seeds in planned_runs().items() if d in times)
     print(f"All {count} runs: {sum(hours.values()):.1f} h")
+    for dataset, reason in refused.items():
+        print(f"Without {dataset}: {reason}")
     print("Training only; scoring and profiling take a few additional minutes per run.")
     return 0
 
 
 def curve(args: argparse.Namespace) -> int:
     """Show the AUROC during the training, after all runs are finished."""
+    refused = refused_datasets()
     finished = find_runs(REPO_ROOT / CONFIG["paths"]["experiments_root"])
     missing = [
         (dataset, n_train, seed)
         for (dataset, n_train), seeds in planned_runs().items()
         for seed in seeds
-        if (dataset, "simplenet", "baseline", n_train, seed) not in finished
+        if dataset not in refused
+        and (dataset, "simplenet", "baseline", n_train, seed) not in finished
     ]
     if missing:
         print(f"Not started: {len(missing)} benchmark runs are not finished, e.g.")
         print(missing[0])
         return 2
-    for dataset, n_train in _main_sizes().items():
+    for dataset, n_train in _main_sizes(refused).items():
         path = CHECK_DIR / "epoch_curves" / f"{dataset}.json"
         if not path.exists():
             arguments = _split_arguments(dataset, n_train)

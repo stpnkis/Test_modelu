@@ -24,6 +24,10 @@ paths:
   splits_root: "splits_v2"
   experiments_root: "experiments_v2"
 
+# Runs of these datasets start only after tools/check_reference_data.py has confirmed
+# that images and splits are those of the original benchmark.
+reference_data_required: ["pcb1"]
+
 # Separate profiling of the saved detector (batch size 1)
 profiling:
   warmup_iterations: 10

@@ -75,8 +75,7 @@ def _nok_names(cfg) -> tuple[list[str], list[str]]:
     return nok, masks
 
 
-@pytest.fixture(scope="module")
-def reference():
+def load_reference() -> dict:
     """Load the original modules without replacing the current ones."""
     names = [f"shared.{name}" for name in REFERENCE_SHA256]
     saved = {name: sys.modules.get(name) for name in names}
@@ -97,6 +96,11 @@ def reference():
             else:
                 sys.modules[name] = module
     return loaded
+
+
+@pytest.fixture(scope="module")
+def reference():
+    return load_reference()
 
 
 @pytest.fixture(scope="module")

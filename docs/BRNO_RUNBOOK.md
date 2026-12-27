@@ -9,7 +9,7 @@ been run on a GPU yet; section 13 lists what is verified only here.
 | 1–4 Backup, code, data, GPU check | about 1 hour, depending on the disk |
 | 5–6 Trial run on Bottle, comparison | about 45 minutes |
 | 7 Repeatability on Casting | about 1.5 hours |
-| 8 Check of PCB1 | minutes |
+| 8 Check that PCB1 is the same as in the original benchmark | minutes |
 | 9 Main benchmark of three methods, 54 runs | about 21 hours of fitting, plus scoring and profiling |
 | 10 SimpleNet: tests, comparison with the original, 42 runs | step 10.4 measures it |
 
@@ -266,49 +266,65 @@ tolerances.
 
 ## 8. Check of PCB1 before its runs
 
-PCB1 is to be run with aligned images. The written report of the first benchmark, however,
-says that no geometric alignment was used. Find out which version `datasets/pcb1` contains:
+PCB1 is computed with the same images as in the original benchmark. Nothing is aligned,
+cropped or converted again. This check compares `datasets/pcb1` with the original checkout:
 
 ```bash
-python tools/inspect_dataset.py --dataset pcb1 --mean-image /tmp/pcb1_mean.png \
-    | tee ~/benchmark_logs/pcb1_inspection.txt
+python tools/check_reference_data.py --original "$OLD" --dataset pcb1 \
+    | tee ~/benchmark_logs/pcb1_check.txt
 ```
 
-Compare the dimensions with an original copy of VisA. The tool expects the directory
-names of this benchmark, so create a view with links first:
+| Compared | With |
+|---|---|
+| Number, names, dimensions and SHA-256 of all images and masks | `$OLD/datasets/pcb1` |
+| Images and order of train, val and test: 804 images with seeds 42, 1337, 2026, and 10, 25, 50, 100, 200 images with seed 42 | `$OLD/splits/pcb1` |
+| Names of the test images | `predictions.csv` in `$OLD/experiments/pcb1` |
+
+The last line has to be `pcb1: the same data.` with exit code 0. The outcome is stored in
+`reference_check/data/pcb1.json`. **Without a passed check, `benchmark/run.py` refuses PCB1
+with exit code 3 and does not start anything.** This is also the case if an image or split
+changes afterwards. The other datasets are not affected.
+
+If the check lists a `PROBLEM`:
+
+- Do not edit the images or the JSON file. Leave PCB1 out, continue with the other datasets in
+  section 9 and report the output.
+- `the original split does not exist` means that the agreement cannot be shown. PCB1 stays
+  refused in this case, too.
+- When the cause is solved, repeat the check and then the commands for PCB1.
+
+The check cannot see whether somebody replaced the images in `$OLD/datasets` after the first
+benchmark in April 2026. It prints a `NOTE` if they are newer than the first result. The
+comparison of PatchCore in section 9 shows whether the content is the same.
+
+For the description of the data set, store its dimensions and mask values. This decides
+nothing:
 
 ```bash
-export VISA=/path/to/VisA/pcb1/Data            # original data set
-mkdir -p /tmp/visa_pcb1
-ln -sfn "$VISA/Images/Normal"  /tmp/visa_pcb1/ok
-ln -sfn "$VISA/Images/Anomaly" /tmp/visa_pcb1/nok
-ln -sfn "$VISA/Masks/Anomaly"  /tmp/visa_pcb1/masks
-python tools/inspect_dataset.py --dataset pcb1 --other /tmp/visa_pcb1
+python tools/inspect_dataset.py --dataset pcb1 | tee ~/benchmark_logs/pcb1_inspection.txt
 ```
-
-| Check | Aligned data | Reason to stop |
-|---|---|---|
-| Shift between the OK images | close to 0 % | several percent or more |
-| Mean image `/tmp/pcb1_mean.png` | components recognisable | blurred board |
-| Dimensions | the same for all images of `ok`, `nok` and `masks` | masks and images differ |
-| Mask values | background 0 and one or more defect values | only 0, or empty masks |
-
-Different dimensions than in the original VisA are expected if the images were cropped
-during the alignment. Write both down. Identical dimensions and a clear shift mean that
-these are the original, unaligned images.
-
-**If the data are not aligned, do not start PCB1.** Decide first which version is to be
-used: the reference results were computed with the data in `$OLD/datasets/pcb1`. With
-other images, the comparison with the reference is no longer valid, and the results need
-their own `--experiments-root` and `--splits-root`.
 
 RD++ reached an AU-PRO of only 0.22–0.25 on PCB1. Open two or three images from `nok/` next
-to their masks and check that the masks mark the defects.
+to their masks and write down whether the masks mark the defects. Do not change them.
 
 ## 9. PCB1 and the remaining datasets
 
+PatchCore comes first, because it takes only about 17 minutes and hardly varies:
+
 ```bash
-for m in $METHODS; do
+python benchmark/run.py --dataset pcb1 --model patchcore 2>&1 \
+    | tee ~/benchmark_logs/pcb1_patchcore.log
+python tools/compare_results.py --reference "$OLD/experiments" --dataset pcb1 --model patchcore
+```
+
+- `NOT STARTED: …`: PCB1 is refused, see section 8. Continue with the other datasets below.
+- Results outside the tolerance: the images may have another content than in April 2026. Do not
+  run the other methods on PCB1; report the comparison and continue with the other datasets.
+
+Otherwise:
+
+```bash
+for m in rd_plus_plus anomalydino; do
     python benchmark/run.py --dataset pcb1 --model $m 2>&1 \
         | tee ~/benchmark_logs/pcb1_$m.log || break
 done
@@ -317,7 +333,7 @@ python tools/compare_results.py --reference "$OLD/experiments" --dataset pcb1 \
 python ~/check_runs.py experiments_v2
 ```
 
-Then the rest. The finished Bottle runs with seed 42 are skipped:
+Then the rest, also if PCB1 was refused. The finished Bottle runs with seed 42 are skipped:
 
 ```bash
 for d in casting wood bottle can vial; do
@@ -435,7 +451,7 @@ python tools/simplenet_check.py estimate
 ```
 
 Trains two epochs on every dataset, measures the second one and calculates the time for all
-runs. Nothing is stored in `experiments_v2/`.
+runs. Nothing is stored in `experiments_v2/`. PCB1 is left out if section 8 was not passed.
 
 ### 10.5 All 42 runs
 
@@ -447,8 +463,9 @@ python tools/simplenet_check.py run --dry-run      # list only
 python tools/simplenet_check.py run 2>&1 | tee ~/benchmark_logs/simplenet.log
 ```
 
-Finish section 8 first, because PCB1 is included. After an interruption, start the same
-command again; finished runs are skipped. The reference results come from the earlier variant,
+Finish section 8 first, because PCB1 is included. If its check was not passed, its 8 runs are
+left out, all others are run, and the command ends with exit code 3 and `NOT RUN: pcb1`. After
+an interruption, start the same command again; finished runs are skipped. The reference results come from the earlier variant,
 so the comparison only shows how much changes:
 
 ```bash
@@ -467,7 +484,8 @@ python tools/simplenet_check.py curve
 
 Repeats the training with seed 42 and tests after every fourth epoch. This only explains the
 difference from published values, which are selected with test data. It must not influence any
-result, and the command refuses to start before all 42 runs are finished.
+result, and the command refuses to start before all 42 runs are finished (without a refused
+PCB1).
 
 ## 11. Final check and storage
 
@@ -475,7 +493,7 @@ result, and the command refuses to start before all 42 runs are finished.
 python ~/check_runs.py experiments_v2                      # problems: 0
 python tools/compare_results.py --reference "$OLD/experiments" \
     --save-json docs/comparison_all.json | tee ~/benchmark_logs/comparison_all.txt
-ls -d experiments_v2/*/*/mode=*/n_train=*/seed=*/results.json | wc -l    # 96: 3 x 18 and 42 of SimpleNet
+ls -d experiments_v2/*/*/mode=*/n_train=*/seed=*/results.json | wc -l    # 96: 3 x 18 and 42 of SimpleNet; 79 without PCB1
 git status --short experiments                             # empty
 grep -rlE '/(home|Users|root)/' experiments_v2 --include='*.json' --include='*.csv'   # nothing
 
@@ -486,8 +504,8 @@ tar -czf "$BACKUP/experiments_v2.tar.gz" experiments_v2 experiments_v2_repeat re
 ```
 
 `git add` takes only `results.json`, `predictions.csv`, `profile.json`, `detector.json`,
-`training_log.csv`, `summary.json` and the JSON files of `reference_check/`; detectors and checkpoints are ignored. Do not push before the results
-have been reviewed.
+`training_log.csv`, `summary.json` and the JSON files of `reference_check/`; detectors and
+checkpoints are ignored. Do not push before the results have been reviewed.
 
 ## 12. Problems
 
@@ -501,6 +519,7 @@ have been reviewed.
 | `contains an incomplete run` | Happens after a power failure. `mkdir -p experiments_v2/_aborted && mv <directory> experiments_v2/_aborted/`, then start again. |
 | Profile only has to be repeated | Move `profile.json` out of the run directory and start the same command; training is not repeated. |
 | `The runs are not started: …` (SimpleNet) | See step 10.2. If the implementation changed after the comparison, repeat `new` and `compare`: move `reference_check/new` away first. |
+| `NOT STARTED: pcb1 …`, exit code 3 | The images or splits are not confirmed to be the original ones, see section 8. Other datasets can be run. |
 | Container cannot download weights | The containers need internet access at the start of every run. |
 | `exclusive` is `null` | A query of nvidia-smi failed. Repeat the run if its latency is to be published. |
 
@@ -521,6 +540,7 @@ have been reviewed.
       CUDA program during a run of AnomalyDINO; the run has to stop and appear in
       `_aborted/`.
 - [ ] Latency and memory values are plausible and repeatable (steps 5, 7).
-- [ ] The local data are the same as for the reference, and PCB1 is aligned (steps 5, 8).
+- [ ] The local data are the same as for the reference: the split of Bottle (step 5), all
+      images and splits of PCB1 (step 8), and the results of PatchCore (steps 6, 9).
 - [ ] The masks of PCB1 fit the images (step 8).
 - [ ] Containers work with read-only datasets and splits (step 5).

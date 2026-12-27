@@ -141,14 +141,19 @@ python benchmark/run.py --dataset bottle --all-models --aggregate-only
 ```
 
 Defaults are in [benchmark/config.yaml](benchmark/config.yaml), all options in
-`python benchmark/run.py --help`. The exit code is 0 on success, 1 if a run failed
-and 2 if nothing could be started or the benchmark was stopped.
+`python benchmark/run.py --help`. The exit code is 0 on success, 1 if a run failed,
+2 if nothing could be started or the benchmark was stopped, and 3 if the dataset is
+refused because of its data.
 
 What to expect:
 
 - **Finished runs are skipped** if their fingerprint (configuration, dataset, split,
   code) matches. Otherwise the command ends with an error before it starts anything.
   Existing results are never overwritten.
+- **PCB1 needs a passed check.** Its runs start only after
+  `tools/check_reference_data.py` has confirmed that images and splits are those of the
+  original benchmark. Other datasets are not affected
+  (`reference_data_required` in the configuration).
 - **The GPU must be free.** A compute process of anybody else prevents a start and
   stops a running container. Graphics processes are allowed up to a total of 100 MiB;
   change this with `--gpu-display-limit-mb`.
@@ -181,6 +186,9 @@ between methods. The fields are described in the
 ```bash
 # Compare new results with the reference results
 python tools/compare_results.py --dataset bottle --seed 42
+
+# Check that PCB1 has the images and splits of the original benchmark
+python tools/check_reference_data.py --original /path/to/original/checkout --dataset pcb1
 
 # Show that the computation code still equals the original version
 python tools/ast_check.py

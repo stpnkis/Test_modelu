@@ -41,6 +41,11 @@ are taken from the front. All defective images are always used for testing.
 only 12 of its 100 defect-free test images are in this test set (compared by file
 number). Earlier versions of the code and documentation called this split official.
 
+**The images of PCB1 are those of the original benchmark** and are not aligned or converted
+again. `tools/check_reference_data.py` compares number, names, dimensions and content of all
+images and masks, and all splits including the image order, with the original checkout.
+Without a passed check for exactly the current data, no run of PCB1 starts.
+
 **Effect of the seed.** On Casting the seed changes training, validation and test
 images, on Bottle, Wood and PCB1 training and validation images. On Can and Vial it
 changes only few-shot training subsets; with all training images the three seeds use

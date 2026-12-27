@@ -40,6 +40,10 @@ listed under [Not verified](#not-verified).
 - Finished runs are skipped only if their fingerprint matches. Any mismatch is an error
   before the first run starts.
 - Failed and stopped runs are set aside in `_aborted/` with the reason.
+- PCB1 is run only with the images and splits of the original benchmark.
+  `tools/check_reference_data.py` compares them with the original checkout;
+  `benchmark/run.py` refuses PCB1 with exit code 3 until this check has passed, and again if
+  the data change. Other datasets are run regardless.
 - Splits are mounted read-only in the containers, as the datasets already were. `.git` is no
   longer mounted.
 
@@ -78,6 +82,7 @@ listed under [Not verified](#not-verified).
 | `tools/compare_results.py` | compares runs with the reference, tolerances per method |
 | `tools/ast_check.py` | proves that the computation code equals the original |
 | `tools/inspect_dataset.py` | dimensions, masks and alignment of a dataset |
+| `tools/check_reference_data.py` | comparison of images and splits with the original benchmark |
 | `tools/simplenet_check.py` | comparison with the official SimpleNet, estimate, 42 runs |
 | `tools/simplenet_mutation_check.py` | shows that the SimpleNet tests notice typical errors |
 | `tools/fewshot_report.py` | moved from `benchmark/`; reads `experiments_v2` by default |
@@ -169,7 +174,8 @@ Can only be checked on the benchmark computer; the procedure is in
 - Latency and memory values, and loading of the saved detectors on a GPU.
 - The GPU check with real `nvidia-smi` output. The tests use simulated output.
 - The complete run with real containers. The tests replace the `docker` command.
-- Whether the local PCB1 images are aligned, and whether their masks fit.
+- Whether the local PCB1 images and splits are those of the original benchmark, and whether the
+  masks fit.
 
 Known limitations of the benchmark itself are listed in the
 [README](README.md#known-limitations).

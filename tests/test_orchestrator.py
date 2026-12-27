@@ -17,6 +17,7 @@ from PIL import Image
 from benchmark import orchestrator, provenance, run
 from benchmark.gpu_guard import GpuBusyError
 from benchmark.orchestrator import RunConflictError, Settings, run_benchmark
+from benchmark.reference_data import ReferenceDataError, record_path
 from shared.dataset_registry import DATASET_CONFIGS, DatasetConfig
 from shared.split_manager import SplitExistsError
 from tests.smi import process, smi_xml
@@ -479,6 +480,86 @@ def test_host_does_not_need_torch():
     assert result.returncode == 0
 
 
+# ── Data of the original benchmark ───────────────────────────────────────────
+
+
+@pytest.fixture
+def confirmed(env):
+    """Require confirmed data and store a passed check for n_train=2, seed 42."""
+    from shared.split_manager import create_split
+
+    manifest = create_split(
+        env.root / "datasets" / "tiny", env.root / "splits_v2", "tiny", 2, 42
+    )
+    record = {
+        "passed": True,
+        "problems": [],
+        "dataset_sha256": manifest["dataset_sha256"],
+        "splits": {"seed42/n2": manifest["split_sha256"]},
+    }
+    path = record_path(env.root, "tiny")
+    path.parent.mkdir(parents=True)
+
+    def run(n_train=2, required=("tiny",), **changes):
+        path.write_text(json.dumps({**record, **changes}))
+        return env.run(n_train=(n_train,), reference_data_required=required)
+
+    return run
+
+
+def test_confirmed_data_are_run(env, confirmed):
+    assert "error" not in confirmed()[2]["patchcore"]
+    assert (env.run_dir / "results.json").exists()
+
+
+def test_data_without_a_check_are_refused(env):
+    with pytest.raises(ReferenceDataError, match="has not been compared"):
+        env.run(reference_data_required=("tiny",))
+    assert not env.containers() and not (env.root / "splits_v2").exists()
+
+
+def test_failed_check_is_refused(env, confirmed):
+    with pytest.raises(ReferenceDataError, match="ok: 1 missing"):
+        confirmed(passed=False, problems=["ok: 1 missing", "other"])
+    assert not env.containers()
+
+
+def test_images_changed_after_the_check_are_refused(env, confirmed):
+    path = env.root / "datasets" / "tiny" / "ok" / "ok0.png"
+    Image.new("L", (4, 4), color=99).save(path)
+    with pytest.raises(ReferenceDataError, match="changed since"):
+        confirmed()
+    shutil.rmtree(env.root / "datasets" / "tiny")
+    with pytest.raises(ReferenceDataError, match="changed since"):
+        confirmed()
+    assert not env.containers()
+
+
+def test_split_without_a_check_is_refused(env, confirmed):
+    with pytest.raises(ReferenceDataError, match="n1 is not part of"):
+        confirmed(n_train=1)
+    with pytest.raises(ReferenceDataError, match="n2 differs from"):
+        confirmed(splits={"seed42/n2": "other"})
+    assert not env.containers()
+
+
+def test_changed_split_directory_is_refused(env, confirmed):
+    next((env.root / "splits_v2/tiny/seed42/n2/train/ok").iterdir()).unlink()
+    with pytest.raises(ReferenceDataError, match="already exists and differs"):
+        confirmed()
+    with pytest.raises(SplitExistsError):
+        confirmed(required=())
+    assert not env.containers()
+
+
+def test_refused_dataset_has_its_own_exit_code(env, monkeypatch, capsys):
+    monkeypatch.setattr(run, "REPO_ROOT", env.root)
+    arguments = ["--model", "patchcore", "--seeds", "42"]
+    assert run.main(["--dataset", "pcb1", *arguments]) == run.DATASET_REFUSED == 3
+    assert capsys.readouterr().err.startswith("NOT STARTED: pcb1 has not been")
+    assert run.main(["--dataset", "wood", *arguments]) == 2  # no images here
+
+
 # ── Command line ─────────────────────────────────────────────────────────────
 
 
@@ -538,6 +619,7 @@ def test_configuration_reaches_the_benchmark(extra, seeds, sizes, monkeypatch):
     assert call["settings"].display_limit_mb == 0
     assert call["settings"].experiments_root == "experiments_v2"
     assert call["settings"].splits_root == "splits_v2"
+    assert call["settings"].reference_data_required == ("pcb1",)
 
 
 # ── Compose files ────────────────────────────────────────────────────────────

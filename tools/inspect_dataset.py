@@ -93,7 +93,8 @@ def alignment(paths: List[Path]) -> Tuple[np.ndarray, np.ndarray]:
     return 100 * np.array(distances) / WORK_SIZE, mean
 
 
-def _describe(counts: Counter) -> str:
+def describe_sizes(counts: Counter) -> str:
+    """List the most frequent image dimensions."""
     listed = [f"{w}x{h}: {n}" for (w, h), n in counts.most_common(5)]
     more = f", {len(counts) - 5} other sizes" if len(counts) > 5 else ""
     return ", ".join(listed) + more
@@ -106,7 +107,7 @@ def report_dimensions(root: Path) -> Dict[str, Counter]:
         if (root / name).is_dir():
             sizes[name] = dimensions(image_files(root / name))
             total = sum(sizes[name].values())
-            print(f"  {name:32s} {total:5d} images   {_describe(sizes[name])}")
+            print(f"  {name:32s} {total:5d} images   {describe_sizes(sizes[name])}")
     return sizes
 
 

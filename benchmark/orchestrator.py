@@ -19,10 +19,15 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from statistics import mean, stdev
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from benchmark.gpu_guard import GpuMonitor, check_gpu_free, container_pids
 from benchmark.provenance import code_fingerprint, docker_image_id, git_state
+from benchmark.reference_data import (
+    ReferenceDataError,
+    confirm_dataset,
+    confirm_split,
+)
 from shared.aggregate import aggregate_seeds, save_summary
 from shared.dataset_schema import validate_dataset
 from shared.fingerprint import run_fingerprint
@@ -35,7 +40,7 @@ from shared.results_io import (
     get_results_dir,
     write_json,
 )
-from shared.split_manager import create_split
+from shared.split_manager import SplitExistsError, create_split
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +83,7 @@ class Settings:
     warmup_iterations: int = 10
     measured_iterations: int = 500
     overwrite_splits: bool = False
+    reference_data_required: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -390,11 +396,15 @@ def _check_outputs(
 # ── Benchmark ────────────────────────────────────────────────────────────────
 
 
-def plan(specs: List[RunSpec], settings: Settings) -> Dict[RunSpec, Dict[str, Any]]:
+def plan(
+    specs: List[RunSpec],
+    settings: Settings,
+    confirmed_splits: Optional[Dict[str, str]] = None,
+) -> Dict[RunSpec, Dict[str, Any]]:
     """Create the splits and determine the state of every run.
 
     Raises an error before anything is started if existing splits or results do
-    not match.
+    not match, or if a split is not one of ``confirmed_splits`` (if given).
     """
     git = git_state(settings.repo_root)
     if git["git_dirty"]:
@@ -408,14 +418,21 @@ def plan(specs: List[RunSpec], settings: Settings) -> Dict[RunSpec, Dict[str, An
     for spec in specs:
         split = (spec.dataset_id, spec.n_train, spec.seed)
         if split not in manifests:
-            manifests[split] = create_split(
-                dataset_dir=settings.repo_root / DATASETS_ROOT / spec.dataset_id,
-                splits_root=settings.repo_root / settings.splits_root,
-                dataset_id=spec.dataset_id,
-                n_train=spec.n_train,
-                seed=spec.seed,
-                overwrite=settings.overwrite_splits,
-            )
+            try:
+                manifests[split] = create_split(
+                    dataset_dir=settings.repo_root / DATASETS_ROOT / spec.dataset_id,
+                    splits_root=settings.repo_root / settings.splits_root,
+                    dataset_id=spec.dataset_id,
+                    n_train=spec.n_train,
+                    seed=spec.seed,
+                    overwrite=settings.overwrite_splits,
+                )
+            except SplitExistsError as error:
+                if confirmed_splits is None:
+                    raise
+                raise ReferenceDataError(str(error)) from error
+            if confirmed_splits is not None:
+                confirm_split(confirmed_splits, manifests[split])
         fingerprint = run_fingerprint(
             asdict(spec), manifests[split], code[spec.model_name]
         )
@@ -445,11 +462,16 @@ def run_benchmark(
 
     If a run fails, the remaining seeds of that model are skipped and its entry
     contains ``error`` instead of a summary. A busy GPU ends the whole benchmark.
+    Datasets in ``settings.reference_data_required`` are refused with
+    ReferenceDataError unless their data are those of the original benchmark.
     """
     check_output_root(settings.repo_root, settings.splits_root, "splits")
     experiments_dir = check_output_root(
         settings.repo_root, settings.experiments_root, "experiments"
     )
+    confirmed = None
+    if dataset_id in settings.reference_data_required:
+        confirmed = confirm_dataset(settings.repo_root, dataset_id)
     dataset_dir = check_dataset_location(settings.repo_root, dataset_id)
     validate_dataset(dataset_dir, dataset_id=dataset_id)
 
@@ -471,7 +493,9 @@ def run_benchmark(
     }
     # Docker would create missing mount sources as root.
     experiments_dir.mkdir(parents=True, exist_ok=True)
-    planned = plan([spec for group in specs.values() for spec in group], settings)
+    planned = plan(
+        [spec for group in specs.values() for spec in group], settings, confirmed
+    )
     for spec, entry in planned.items():
         logger.info("Planned: %s (%s)", spec, entry["state"])
 

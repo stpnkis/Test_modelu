@@ -225,12 +225,18 @@ def check_environment(image: str, settings: Settings) -> List[Check]:
     ]
     text = "torch {torch}, CUDA {cuda}, torchvision {torchvision}".format(**versions)
     title = f"container {image}"
+    # Other packages only cause a warning: the original images cannot be replaced, and
+    # the comparison in the smoke test shows whether the results agree.
+    basis = any(versions.get(name) != expected[name] for name in ("torch", "cuda"))
     checks = [
         Check(
             f"{title}: versions",
-            ERROR if wrong else OK,
+            ERROR if basis else WARNING if wrong else OK,
             ", ".join(wrong) or f"{text}, {len(packages)} pinned packages",
-            "The image is not the one of the original benchmark. Restore it.",
+            f"The image was built from other files. Rebuild it: {BUILD_OFFICIAL}"
+            if official
+            else "Keep the image if it is older than the reference results (17 April "
+            "2026) and write the versions down. Otherwise restore the original one.",
         )
     ]
     problems = []

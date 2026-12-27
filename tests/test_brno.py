@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -46,6 +47,7 @@ def ready(fresh, tmp_path_factory):
     """The state after preflight and smoke, with their outputs."""
     simulation = _copy(fresh, tmp_path_factory.mktemp("brno") / "ready")
     outputs = {}
+    (simulation.state / "old_numpy").touch()  # only a warning
     for name, command in (
         ("preflight", simulation.preflight),
         ("smoke", lambda: simulation.call("smoke")),
@@ -165,6 +167,8 @@ def _snapshot(directory: Path) -> dict:
 def test_preflight_checks_everything(ready):
     output = ready[1]["preflight"]
     assert "0 ERROR" in output and "READY. Next" in output
+    pattern = r"WARNING  container patchcore: versions +numpy 1.0 instead of 1.26.0\n"
+    assert re.search(pattern, output)
     for name in (
         *("commit", "computation code", "docker", "containers", "nvidia-smi"),
         *("GPU free", "disk space", "existing results", "pytest for SimpleNet"),

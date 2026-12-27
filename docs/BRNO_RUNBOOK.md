@@ -20,7 +20,7 @@ mkdir -p datasets && cp -alL "$OLD/datasets/." datasets/      # links, no additi
 docker build -t simplenet-official -f third_party/simplenet_official.Dockerfile third_party
 ```
 
-**2. Start `tmux`**, then `cd ~/Test_modelu_v2 && source .venv/bin/activate`.
+**2. Start `tmux`** in the same terminal, then `cd ~/Test_modelu_v2 && source .venv/bin/activate`.
 
 **3. Check, short trial, start.** Continue only after `READY`.
 
@@ -147,6 +147,7 @@ RD++; they allow a new profile without training.
 |---|---|
 | `Invalid cross-device link` in step 1 | `sudo mount --bind "$(realpath "$OLD/datasets")" datasets` (again after every restart) |
 | An image of the original benchmark is missing | Build it with `docker compose -f models/<model>/docker-compose.yml build` and write that down. Indirect dependencies may differ, so a difference in `smoke` can come from there. |
+| `container …: versions` is a `WARNING` | The image contains another version of a library than `requirements.txt`. If it is older than the reference results (17 April 2026), keep it and write the versions down; `smoke` shows whether the results agree. |
 | `data …` is an `ERROR` | The images or splits are not those of the original. Do not edit them. The dataset is left out, the others are run. Details: `brno_state/data_<dataset>.txt`. |
 | `data …` is a `WARNING` | The original split does not exist any more, but the test images agree with the original predictions. Not accepted for PCB1. |
 | `masks …` is a `WARNING` | Affects only AU-PRO of RD++. Write it down, do not change the masks. |

@@ -203,6 +203,8 @@ def probe_environment() -> None:
     time.sleep(SECONDS)
     gpu = {"available": True, "name": "NVIDIA GeForce RTX 3090", "difference": 1e-7}
     versions = {"torchvision": "0.16.0", **image_versions(option("--name"))}
+    if (STATE / "old_numpy").exists():
+        versions["numpy"] = "1.0"
     result = {"versions": versions, "gpu": gpu, "directories": directories}
     print("RESULT " + json.dumps(result))
 

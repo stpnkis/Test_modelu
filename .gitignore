@@ -28,6 +28,11 @@ experiments_*/**
 !experiments_*/**/training_log.csv
 experiments_*/**/_aborted/
 
+# --- Comparison of SimpleNet with the original code: only the JSON files ---
+reference_check/**
+!reference_check/**/
+!reference_check/**/*.json
+
 # --- Splits (links to the datasets, created automatically) ---
 splits/
 splits_*/

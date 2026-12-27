@@ -9,6 +9,7 @@ imported, so the tests need no additional packages.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import re
 import sys
 import types
@@ -83,13 +84,13 @@ def _import_from(
 
     Several models use the same module names, e.g. ``train``.
     """
-    before = dict(sys.modules)
+    before, path = dict(sys.modules), list(sys.path)
     sys.modules.update(stand_ins)
     sys.path[:0] = [str(directory), str(REPO_ROOT)]
     try:
         yield
     finally:
-        del sys.path[:2]
+        sys.path[:] = path
         for name, module in list(sys.modules.items()):
             file = getattr(module, "__file__", None) or ""
             if name in stand_ins or file.startswith(str(directory)):
@@ -114,6 +115,16 @@ def load_current() -> SimpleNamespace:
             model=importlib.import_module("model"),
             train=importlib.import_module("train"),
         )
+
+
+def load_container_tool() -> types.ModuleType:
+    """Load ``tools/simplenet_container.py`` with the modules of the implementation."""
+    path = REPO_ROOT / "tools" / "simplenet_container.py"
+    with _import_from(CURRENT_DIR, {}):
+        spec = importlib.util.spec_from_file_location("simplenet_container", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
 
 def run_sh_options() -> Dict[str, Any]:

@@ -6,56 +6,56 @@
   "shared/dataset_registry.py::<module>": {
     "rule": "changed",
     "reason": "Only the pcb1 split_policy label: official_test -> positional_holdout. tests/test_split_reference.py checks that nothing else differs.",
-    "digest": "818ee84288a236c3"
+    "digest": "291560682c7f9569"
   },
   "shared/split_manager.py::create_split": {
     "rule": "changed",
     "reason": "New overwrite parameter, and positional_holdout uses the same function as before. The selection of images is unchanged (tests/test_split_reference.py).",
-    "digest": "e049a7b7da542edf"
+    "digest": "dfe6a0fa4a906676"
   },
   "shared/split_manager.py::_create_split_official_test": {
     "rule": "changed",
     "reason": "Passes overwrite and the policy label on; log texts no longer call the positional PCB1 split official.",
-    "digest": "f04fd4c993906066"
+    "digest": "f0fe203d0d857386"
   },
   "shared/split_manager.py::_create_split_custom_holdout": {
     "rule": "changed",
     "reason": "Passes overwrite on.",
-    "digest": "aba0c53c280a158f"
+    "digest": "7de29969f07c73b6"
   },
   "shared/split_manager.py::_create_split_fixed_official": {
     "rule": "changed",
     "reason": "Passes overwrite on.",
-    "digest": "70cb819595e81b3e"
+    "digest": "f77f9d1b0db4b734"
   },
   "shared/split_manager.py::_write_split": {
     "rule": "changed",
     "reason": "Builds the split in a staging directory, never replaces a different split silently, and adds fingerprints to the manifest.",
-    "digest": "23658958fa6ca6c9"
+    "digest": "bcf2590fd563d818"
   },
   "shared/split_manager.py::<module>": {
     "rule": "insert_only",
     "reason": "Import of the fingerprint functions and one constant.",
-    "digest": "88e81c2eb0718d89"
+    "digest": "82a9b137f1ee4063"
   },
   "shared/split_manager.py::SplitExistsError": {
     "rule": "added",
     "reason": "Error for an existing split with different content.",
-    "digest": "1ccfe7c98421bb2c"
+    "digest": "42f950ad4f14f2d4"
   },
   "shared/split_manager.py::_split_content": {
     "rule": "added",
     "reason": "Helper that compares the files of two splits.",
-    "digest": "90bed2bd5f43b6cd"
+    "digest": "f5ae6e577677e1d5"
   },
   "shared/split_manager.py::_same_split": {
     "rule": "added",
     "reason": "Helper that compares an existing split with a new one.",
-    "digest": "497f60a6c5edc642"
+    "digest": "481e397e55beff87"
   },
   "shared/split_manager.py::_publish_split": {
     "rule": "added",
     "reason": "Moves a finished split into place without replacing a different one.",
-    "digest": "eb148d8537baa03c"
+    "digest": "213ddd9b4258fb0e"
   }
 }

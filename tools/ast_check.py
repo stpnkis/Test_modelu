@@ -50,6 +50,24 @@ class ReferenceUnavailable(RuntimeError):
     """The reference commit cannot be read from this clone."""
 
 
+def _canonical(value: object) -> str:
+    """Serialize a syntax tree identically on all supported Python versions.
+
+    ``ast.unparse`` quotes f-strings differently in Python 3.12, and new versions
+    add empty fields to ``ast.dump``.
+    """
+    if isinstance(value, ast.AST):
+        fields = [
+            f"{name}={_canonical(item)}"
+            for name, item in ast.iter_fields(value)
+            if item is not None and item != []
+        ]
+        return f"{type(value).__name__}({', '.join(fields)})"
+    if isinstance(value, list):
+        return f"[{', '.join(_canonical(item) for item in value)}]"
+    return repr(value)
+
+
 @dataclass(frozen=True)
 class Difference:
     """One symbol that differs between the reference and the working tree."""
@@ -65,7 +83,8 @@ class Difference:
 
     @property
     def digest(self) -> str:
-        return hashlib.sha256("\n".join(self.new).encode()).hexdigest()[:16]
+        tree = ast.parse("\n".join(self.new))
+        return hashlib.sha256(_canonical(tree).encode()).hexdigest()[:16]
 
     def text(self) -> str:
         old = "\n".join(self.old).splitlines()

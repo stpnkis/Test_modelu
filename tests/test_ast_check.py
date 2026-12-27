@@ -71,6 +71,15 @@ def test_digest_pins_the_reviewed_code():
     assert "after the review" in ast_check.rule_violation(diff, entry)
 
 
+def test_digest_does_not_depend_on_quoting():
+    code = "raise ValueError(f\"{d['a']}: {n!r}\")"
+    first = ast_check.Difference("f.py", "main", (), (code,))
+    second = ast_check.Difference("f.py", "main", (), (code.replace('"', '"""'),))
+    assert first.digest == second.digest
+    # Pinned, so a Python version with another result is noticed.
+    assert first.digest == "4a5e6df82d5a53df"
+
+
 def test_repository_matches_the_reference_commit(capsys):
     """Every difference from the original computation code must be reviewed."""
     exit_code = ast_check.main([])

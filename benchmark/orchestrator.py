@@ -18,6 +18,7 @@ import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from statistics import mean, stdev
 from typing import Any, Dict, List, Optional
 
 from benchmark.gpu_guard import GpuMonitor, check_gpu_free, container_pids
@@ -39,6 +40,17 @@ from shared.split_manager import create_split
 logger = logging.getLogger(__name__)
 
 DATASETS_ROOT = "datasets"
+
+# Values of profile.json that are averaged over the seeds
+PROFILE_VALUES = {
+    "latency_mean_ms": ("latency", "mean_ms"),
+    "latency_median_ms": ("latency", "median_ms"),
+    "latency_p95_ms": ("latency", "p95_ms"),
+    "memory_idle_allocated_mb": ("memory", "idle", "allocated_mb"),
+    "memory_idle_reserved_mb": ("memory", "idle", "reserved_mb"),
+    "memory_peak_allocated_mb": ("memory", "peak", "allocated_mb"),
+    "memory_peak_reserved_mb": ("memory", "peak", "reserved_mb"),
+}
 
 NEW = "new"
 NEEDS_PROFILE = "needs profile"
@@ -485,6 +497,25 @@ def run_benchmark(
     return summaries
 
 
+def aggregate_profiles(run_dirs: List[Path]) -> Dict[str, Dict[str, Any]]:
+    """Return mean and sample standard deviation of the profiles of all seeds.
+
+    A value is "N/A" if it is missing for any seed.
+    """
+    paths = [run_dir / PROFILE_FILE for run_dir in run_dirs]
+    profiles = [_read_json(path) if path.exists() else {} for path in paths]
+    result: Dict[str, Dict[str, Any]] = {"mean": {}, "std": {}}
+    for name, keys in PROFILE_VALUES.items():
+        values = profiles
+        for key in keys:
+            values = [(value or {}).get(key) for value in values]
+        known = None not in values
+        spread = stdev(values) if known and len(values) > 1 else 0.0
+        result["mean"][name] = round(mean(values), 4) if known else "N/A"
+        result["std"][name] = round(spread, 4) if known else "N/A"
+    return result
+
+
 def aggregate(
     settings: Settings,
     dataset_id: str,
@@ -505,8 +536,10 @@ def aggregate(
         preprocessing_mode=preprocessing_mode,
         n_train=n_train,
     )
-    run_dir = get_results_dir(
-        root, dataset_id, model_name, seeds[0], preprocessing_mode, n_train
-    )
-    save_summary(summary, run_dir.parent / "summary.json")
+    run_dirs = [
+        get_results_dir(root, dataset_id, model_name, seed, preprocessing_mode, n_train)
+        for seed in seeds
+    ]
+    summary["profile"] = aggregate_profiles(run_dirs)
+    save_summary(summary, run_dirs[0].parent / "summary.json")
     return summary

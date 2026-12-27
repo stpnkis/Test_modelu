@@ -168,6 +168,37 @@ def test_complete_run(env):
     assert "-m shared.profile_detector --run-dir experiments_v2/" in profiling
 
 
+def test_profiles_are_averaged_over_seeds(tmp_path):
+    dirs = [tmp_path / name for name in ("a", "b")]
+    for directory, latency, peak in zip(dirs, (2.0, 4.0), (100.0, None)):
+        directory.mkdir()
+        memory = {"idle": None, "peak": peak and {"allocated_mb": peak}}
+        profile = {"latency": {"mean_ms": latency}, "memory": memory}
+        (directory / "profile.json").write_text(json.dumps(profile))
+    result = orchestrator.aggregate_profiles(dirs)
+    assert result["mean"]["latency_mean_ms"] == 3.0
+    assert result["std"]["latency_mean_ms"] == 1.4142
+    assert result["mean"]["memory_peak_allocated_mb"] == "N/A"  # one seed only
+    assert orchestrator.aggregate_profiles(dirs[:1])["std"]["latency_mean_ms"] == 0.0
+
+    (dirs[1] / "profile.json").unlink()
+    result = orchestrator.aggregate_profiles(dirs)
+    assert set(result["mean"].values()) == {"N/A"}
+
+
+def test_printed_summary_uses_the_profile(env, capsys):
+    summary = env.run()[2]["patchcore"]
+    for group in ("mean", "std"):  # value of the original measurement
+        summary[group]["model_only_latency_ms"] = 77.7
+    run._print_summary(summary)
+    output = capsys.readouterr().out
+    assert "latency_mean_ms            1.0000" in output
+    assert "77.7" not in output
+    assert r"& $1.0000 \pm 0.0000$ & N/A \\" in output
+    saved = json.loads((env.run_dir.parent / "summary.json").read_text())
+    assert saved["profile"]["mean"]["latency_mean_ms"] == 1.0
+
+
 def test_uncommitted_code_is_marked(env):
     (env.root / "shared" / "new_file.py").write_text("x = 1")
     env.run()

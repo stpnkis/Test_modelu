@@ -36,6 +36,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from benchmark.gpu_guard import GpuBusyError, GpuQueryError
 from benchmark.orchestrator import (
+    PROFILE_VALUES,
     RunConflictError,
     Settings,
     aggregate,
@@ -60,9 +61,6 @@ SUMMARY_KEYS = (
     "recall",
     "f1",
     "aupro",
-    "model_only_latency_ms",
-    "end_to_end_latency_ms",
-    "gpu_peak_memory_mb",
     "fit_time_s",
 )
 
@@ -102,16 +100,36 @@ def build_parser(models: List[str]) -> argparse.ArgumentParser:
     return parser
 
 
+def _format(group: Dict[str, Any], key: str, sign: str = "±") -> str:
+    mean, std = group["mean"][key], group["std"][key]
+    return "N/A" if mean == "N/A" else f"{mean:.4f} {sign} {std:.4f}"
+
+
+def format_table_row(summary: Dict[str, Any]) -> str:
+    """Return a LaTeX row: metrics, profiled latency and peak allocated memory.
+
+    The latency and memory columns of ``format_latex_row`` are replaced, because
+    they come from the original measurement at the end of a run.
+    """
+    metrics = format_latex_row(summary).split(" & ")[:7]
+    profile = [
+        _format(summary["profile"], key, r"\pm")
+        for key in ("latency_mean_ms", "memory_peak_allocated_mb")
+    ]
+    columns = [value if value == "N/A" else f"${value}$" for value in profile]
+    return " & ".join([*metrics, *columns]) + r" \\"
+
+
 def _print_summary(summary: Dict[str, Any]) -> None:
     if "error" in summary:
         print(f"\n{summary['model_name']}: FAILED ({summary['error']})")
         return
     print(f"\n{summary['model_name']} (seeds {summary['seeds']}):")
     for key in SUMMARY_KEYS:
-        mean, std = summary["mean"][key], summary["std"][key]
-        value = "N/A" if mean == "N/A" else f"{mean:.4f} ± {std:.4f}"
-        print(f"  {key:26s} {value}")
-    print(f"  LaTeX: {format_latex_row(summary)}")
+        print(f"  {key:26s} {_format(summary, key)}")
+    for key in PROFILE_VALUES:
+        print(f"  {key:26s} {_format(summary['profile'], key)}")
+    print(f"  LaTeX: {format_table_row(summary)}")
 
 
 def main(argv: List[str] | None = None) -> int:

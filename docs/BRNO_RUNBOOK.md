@@ -85,17 +85,11 @@ this procedure.**
 
 ## 2. New checkout
 
-The branch `benchmark-v2` is not on GitHub. Transfer it as a file. On the computer with
-the branch:
+Clone the branch `benchmark-v2` into a new folder. Do not switch branches in the original
+checkout.
 
 ```bash
-git -C Test_modelu_v2 bundle create "$PWD/benchmark-v2.bundle" benchmark-v2
-```
-
-Copy the file to Brno, then:
-
-```bash
-git clone -b benchmark-v2 benchmark-v2.bundle "$NEW"
+git clone -b benchmark-v2 https://github.com/stpnkis/Test_modelu.git "$NEW"
 cd "$NEW"
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt

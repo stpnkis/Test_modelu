@@ -20,6 +20,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import os
 import platform
 import subprocess
 from datetime import datetime
@@ -32,8 +33,19 @@ logger = logging.getLogger(__name__)
 # ── Environment metadata ─────────────────────────────────────────────────────
 
 
+def _get_provenance() -> Dict[str, Any]:
+    """Return the provenance that the host passes to the container.
+
+    Commit, dirty flag, image ID and run fingerprint can only be determined on
+    the host. Empty if a script is started by hand.
+    """
+    return json.loads(os.environ.get("BENCHMARK_PROVENANCE", "{}"))
+
+
 def _get_git_sha() -> str:
-    """Return the current git HEAD SHA, or 'unknown' if unavailable."""
+    """Return the commit reported by the host, or ask git, or 'unknown'."""
+    if "git_sha" in _get_provenance():
+        return _get_provenance()["git_sha"]
     try:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -68,6 +80,19 @@ def _get_environment_info() -> Dict[str, Any]:
             torch.cuda.get_device_properties(0).total_memory / (1024 * 1024), 1
         )
     return env
+
+
+def get_environment_record() -> Dict[str, Any]:
+    """Return the environment and fingerprint blocks of a result file."""
+    provenance = _get_provenance()
+    return {
+        "environment": {
+            **_get_environment_info(),
+            "git_dirty": provenance.get("git_dirty"),
+            "docker_image_id": provenance.get("docker_image_id"),
+        },
+        "fingerprint": provenance.get("fingerprint"),
+    }
 
 
 def get_results_dir(
@@ -148,7 +173,7 @@ def save_results(
         "preprocessing_mode": preprocessing_mode,
         "n_train": n_train,
         "timestamp": datetime.now().isoformat(),
-        "environment": _get_environment_info(),
+        **get_environment_record(),
         "metrics": metrics,
         "runtime": runtime or {},
         "config": config or {},

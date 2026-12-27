@@ -36,6 +36,7 @@ from shared.thresholding import compute_threshold
 from shared.metrics import compute_image_metrics, compute_aupro
 from shared.runtime_profiler import profile_model
 from shared.results_io import save_results, save_predictions_csv
+from shared.detector_io import save_detector
 from shared.split_manager import load_split_manifest, get_split_dir
 from shared.dataset_schema import IMAGE_EXTENSIONS
 
@@ -318,6 +319,27 @@ def main() -> None:
     )
 
     logger.info("Done. AUROC=%.4f  F1=%.4f", metrics["auroc"], metrics["f1"])
+
+    # Everything above is unchanged; the detector is stored for the separate
+    # profiling step (shared/profile_detector.py).
+    save_detector(
+        experiments_root=args.experiments_root,
+        dataset_id=args.dataset_id,
+        model_name="anomalydino",
+        seed=args.seed,
+        config={
+            "backbone": args.backbone,
+            "layers": layers,
+            "aggregation": args.aggregation,
+            "topk_ratio": args.topk_ratio,
+        },
+        state={"extractor": extractor.state_dict(), "ref_norm": ref_norm},
+        image_paths=test_paths,
+        scores=test_scores,
+        batch_size=1,
+        preprocessing_mode=args.preprocessing_mode,
+        n_train=args.n_train,
+    )
 
 
 if __name__ == "__main__":

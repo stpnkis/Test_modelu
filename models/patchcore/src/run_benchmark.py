@@ -45,6 +45,7 @@ from shared.thresholding import compute_threshold
 from shared.metrics import compute_image_metrics, compute_aupro
 from shared.runtime_profiler import profile_model
 from shared.results_io import save_results, save_predictions_csv
+from shared.detector_io import save_detector
 from shared.split_manager import get_split_dir, load_split_manifest
 from shared.dataset_schema import IMAGE_EXTENSIONS
 
@@ -466,6 +467,26 @@ def main() -> None:
         len(val_scores),
         metrics["n_test_ok"],
         metrics["n_test_nok"],
+    )
+
+    # Everything above is unchanged; the detector is stored for the separate
+    # profiling step (shared/profile_detector.py).
+    save_detector(
+        experiments_root=args.experiments_root,
+        dataset_id=args.dataset_id,
+        model_name="patchcore",
+        seed=args.seed,
+        config={
+            "backbone": args.backbone,
+            "layers": args.layers,
+            "num_neighbors": args.num_neighbors,
+        },
+        state=patchcore_torch.state_dict(),
+        image_paths=all_paths,
+        scores=all_scores,
+        batch_size=32,
+        preprocessing_mode=args.preprocessing_mode,
+        n_train=args.n_train,
     )
 
 

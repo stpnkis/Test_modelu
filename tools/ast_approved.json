@@ -1,4 +1,44 @@
 {
+  "models/anomalydino/src/run_benchmark.py::main": {
+    "rule": "append_only",
+    "reason": "One call after the last statement of the run: stores the finished detector for the separate profiling step.",
+    "digest": "2ceff9dc00bfac05"
+  },
+  "models/anomalydino/src/run_benchmark.py::<module>": {
+    "rule": "insert_only",
+    "reason": "Import of save_detector.",
+    "digest": "dc64f36330839033"
+  },
+  "models/patchcore/src/run_benchmark.py::main": {
+    "rule": "append_only",
+    "reason": "One call after the last statement of the run: stores the finished detector for the separate profiling step.",
+    "digest": "7f33dd9ba8d26497"
+  },
+  "models/patchcore/src/run_benchmark.py::<module>": {
+    "rule": "insert_only",
+    "reason": "Import of save_detector.",
+    "digest": "d679ce8fa7da535a"
+  },
+  "models/rd_plus_plus/src/run_benchmark.py::main": {
+    "rule": "append_only",
+    "reason": "One call after the last statement of the run: stores the finished detector for the separate profiling step.",
+    "digest": "2e218b883a64dd0a"
+  },
+  "models/rd_plus_plus/src/run_benchmark.py::<module>": {
+    "rule": "insert_only",
+    "reason": "Import of save_detector.",
+    "digest": "797606ca7fd5949d"
+  },
+  "models/simplenet/src/run_benchmark.py::main": {
+    "rule": "append_only",
+    "reason": "One call after the last statement of the run: stores the finished detector for the separate profiling step.",
+    "digest": "5ec481f08acbca8f"
+  },
+  "models/simplenet/src/run_benchmark.py::<module>": {
+    "rule": "insert_only",
+    "reason": "Import of save_detector.",
+    "digest": "c185704430770a85"
+  },
   "shared/dataset_registry.py::validate_dataset_counts": {
     "rule": "removed",
     "reason": "Dead code: no caller or test in the repository. The split functions check the same counts."
@@ -7,6 +47,31 @@
     "rule": "changed",
     "reason": "Only the pcb1 split_policy label: official_test -> positional_holdout. tests/test_split_reference.py checks that nothing else differs.",
     "digest": "291560682c7f9569"
+  },
+  "shared/results_io.py::_get_git_sha": {
+    "rule": "insert_only",
+    "reason": "Uses the commit determined on the host; git is not available in the container.",
+    "digest": "89f75fdd144ea2f7"
+  },
+  "shared/results_io.py::save_results": {
+    "rule": "changed",
+    "reason": "Adds git_dirty, docker_image_id and fingerprint. All original fields keep their names and meaning.",
+    "digest": "bcc83d9494edf965"
+  },
+  "shared/results_io.py::<module>": {
+    "rule": "insert_only",
+    "reason": "Import of os.",
+    "digest": "29fc9f2435fe57a5"
+  },
+  "shared/results_io.py::_get_provenance": {
+    "rule": "added",
+    "reason": "Reads the provenance passed by the host.",
+    "digest": "bc00a1329e0c198c"
+  },
+  "shared/results_io.py::get_environment_record": {
+    "rule": "added",
+    "reason": "Environment and fingerprint blocks shared by results.json and profile.json.",
+    "digest": "f4ee7681552d174e"
   },
   "shared/split_manager.py::create_split": {
     "rule": "changed",

@@ -36,6 +36,7 @@ from shared.thresholding import compute_threshold
 from shared.metrics import compute_image_metrics, compute_aupro
 from shared.runtime_profiler import profile_model
 from shared.results_io import save_results, save_predictions_csv
+from shared.detector_io import save_detector
 from shared.split_manager import get_split_dir, load_split_manifest
 from shared.dataset_schema import IMAGE_EXTENSIONS
 
@@ -360,6 +361,32 @@ def main() -> None:
     )
 
     logger.info("Done. AUROC=%.4f  F1=%.4f", metrics["auroc"], metrics["f1"])
+
+    # Everything above is unchanged; the detector is stored for the separate
+    # profiling step (shared/profile_detector.py).
+    save_detector(
+        experiments_root=args.experiments_root,
+        dataset_id=args.dataset_id,
+        model_name="rd_plus_plus",
+        seed=args.seed,
+        config={
+            "image_size": image_size,
+            "decoder_layers": list(cfg["decoder_layers"]),
+            "width_per_group": cfg["width_per_group"],
+            "proj_base": cfg["proj_base"],
+        },
+        state={
+            "encoder": encoder.state_dict(),
+            "bn": bn.state_dict(),
+            "decoder": decoder.state_dict(),
+            "proj_layer": proj_layer.state_dict(),
+        },
+        image_paths=test_paths,
+        scores=test_scores,
+        batch_size=1,
+        preprocessing_mode=args.preprocessing_mode,
+        n_train=args.n_train,
+    )
 
 
 if __name__ == "__main__":

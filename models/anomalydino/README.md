@@ -1,40 +1,53 @@
-# AnomalyDINO — Anomaly Detection
+# AnomalyDINO
 
-Implementation of **AnomalyDINO** (Damm et al., WACV 2025) — few-shot
-anomaly detection using frozen DINOv2 features and a memory bank.
-
-## Official benchmark
+Reimplementation of AnomalyDINO (Damm et al., WACV 2025,
+[official code](https://github.com/dammsi/AnomalyDINO)).
 
 ```bash
-# From the repository root
-python benchmark/run.py --dataset casting --model anomalydino
-
-# Few-shot evaluation
-python benchmark/run.py --dataset casting --model anomalydino --few-shot
+python benchmark/run.py --dataset bottle --model anomalydino
 ```
 
-The entrypoint inside the Docker container is `src/run_benchmark.py`,
-invoked automatically by `benchmark/orchestrator.py`.
+## Method
 
-## Source files
+1. A frozen DINOv2 ViT-S/14 extracts patch features. The outputs of the last four
+   blocks (8–11) are concatenated to 1536 dimensions.
+2. The normalised features of all training patches form the memory bank (256 patches
+   per image at 224×224).
+3. Every test patch gets the cosine distance to its nearest neighbour in the memory
+   bank. The image score is the mean of the highest 1 % of the distances, at least one
+   patch.
+
+No network is trained. The seed influences only the split.
+
+| Parameter | Value |
+|---|---|
+| Backbone | `dinov2_vits14` (torch.hub) |
+| Blocks | 8, 9, 10, 11 |
+| Aggregation | mean of the top 1 % of patches |
+| Batch size | 1 |
+
+## Differences from the official code
+
+- 224×224 centre crop instead of a resolution of 448
+- Features of four blocks instead of the last one
+- No background masking and no rotated copies of the training images
+
+With 256 patches, the top 1 % are two patches.
+
+## Notes
+
+- The memory bank is not subsampled. GPU memory and latency therefore grow with the
+  number of training images.
+- The DINOv2 code and weights come from torch.hub without a fixed revision. They are
+  stored in the Docker volume `anomalydino_dino_hub_cache`. Keep this volume: it
+  preserves the version used so far.
+
+## Files
 
 | File | Purpose |
-|------|---------|
-| `src/run_benchmark.py` | Benchmark entrypoint — trains, scores, computes metrics via `shared/` |
-| `src/train.py` | Extracts DINOv2 features, builds memory bank (.pth) |
+|---|---|
+| `src/run_benchmark.py` | memory bank, scoring, metrics |
+| `src/train.py` | feature extractor; the rest is a stand-alone tool |
+| `src/detector.py` | loads the saved detector for profiling |
 
-All benchmark logic (splits, thresholding, metrics, results I/O, runtime
-profiling, seed handling) lives in `shared/` and is shared across all models.
-
-## How AnomalyDINO works
-
-1. **Feature extraction** — Frozen DINOv2 ViT-B/14 extracts 1024 patch features (768-dim) per 448×448 image
-2. **Memory bank** — All reference patch features stored in a `.pth` file
-3. **Scoring** — Cosine nearest-neighbour distance to memory bank; max(distances) = image score
-
-No gradient training — the model is fully determined by the reference images.
-
-## Requirements
-
-- Docker with NVIDIA Container Toolkit
-- GPU with CUDA support
+Origin and licences: [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)

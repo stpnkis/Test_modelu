@@ -1,170 +1,239 @@
-# Test_modelu — Anomaly Detection Benchmark
+# Anomaly Detection Benchmark
 
-Reproducible benchmark for comparing unsupervised anomaly detection models
-on industrial visual inspection data.
+Comparison of four unsupervised anomaly detection methods on industrial inspection
+images. All methods train on defect-free images only and share the same splits,
+preprocessing, threshold rule and metrics.
 
-> **Research question:** How many "OK" training samples are needed for
-> reliable unsupervised anomaly detection?
+The benchmark answers two questions:
 
-## Key design principles
+1. How reliably does each method separate good parts from defective ones, and at
+   what inference latency and GPU memory?
+2. How many defect-free training images does it need (few-shot study)?
 
-- **Fair comparison** — all models share the same deterministic split, preprocessing, and evaluation
-- **Val-only thresholding** — anomaly threshold is derived from val/ok scores (quantile p=0.99), never from test data
-- **3-seed reproducibility** — every experiment runs three seeds; results are mean ± std
-- **Few-shot invariant** — val and test sets remain constant across different `n_train` values
-- **Docker isolation** — one container per model, shared code mounted read-only
-
----
-
-## Quick Start
-
-```bash
-# 1. Clone and set up directory structure
-git clone <repo-url> && cd Test_modelu
-bash setup.sh          # creates dirs + installs Python deps
-
-# 1b. (alternative) manual install
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-# 2. Place your dataset
-#    datasets/<dataset_id>/ok/   ← normal (defect-free) images
-#    datasets/<dataset_id>/nok/  ← defective images
-#    datasets/<dataset_id>/masks/ ← optional pixel-level masks
-
-# 3. Run a single model
-python benchmark/run.py --dataset casting --model patchcore
-
-# 4. Run all models
-python benchmark/run.py --dataset casting --all-models
-
-# 5. Aggregate only (skip training)
-python benchmark/run.py --dataset casting --aggregate-only
-```
-
----
-
-## Dataset layout
-
-Place images in `datasets/<dataset_id>/`:
-
-```
-datasets/
-└── casting/
-    ├── ok/          ← normal images (.png, .jpg, .bmp, .tiff)
-    ├── nok/         ← defective images
-    └── masks/       ← optional: pixel-level ground truth for AU-PRO
-```
-
-The dataset validator runs before any experiment and will report missing
-directories, empty folders, unsupported extensions, or orphan masks.
-
----
-
-## Repository Structure
-
-```
-Test_modelu/
-├── README.md
-├── setup.sh                  ← run once after cloning
-├── benchmark/
-│   ├── config.yaml           ← central configuration (seeds, n_train, etc.)
-│   ├── run.py                ← CLI entry point
-│   └── orchestrator.py       ← dataset × model × seed loop
-├── shared/                   ← shared library (mounted read-only into containers)
-│   ├── dataset_schema.py     ← fail-fast dataset validation
-│   ├── split_manager.py      ← deterministic train/val/test split + manifest
-│   ├── preprocessing.py      ← unified transforms (baseline/high_accuracy/edge_safe)
-│   ├── thresholding.py       ← val-only anomaly threshold
-│   ├── metrics.py            ← AUROC, F1, AU-PRO
-│   ├── runtime_profiler.py   ← latency + GPU peak memory
-│   ├── results_io.py         ← per-seed JSON results
-│   ├── aggregate.py          ← mean ± std across seeds, LaTeX output
-│   └── seed_utils.py         ← full reproducibility (torch, numpy, python)
-├── datasets/                 ← your image datasets (gitignored)
-├── splits/                   ← auto-generated split directories + manifests
-├── experiments/              ← per-seed results JSON files
-├── tests/                    ← centralized test suite
-│   ├── test_split_manager.py
-│   ├── test_thresholding.py
-│   ├── test_metrics.py
-│   ├── test_dataset_schema.py
-│   ├── test_smoke.py
-│   ├── test_benchmark_fixes.py
-│   └── test_protocol_compliance.py  ← full protocol compliance checks
-└── models/
-    ├── anomalydino/          ← AnomalyDINO (DINOv2 ViT-B/14 memory bank)
-    ├── patchcore/            ← PatchCore (anomalib, WideResNet-50-2 coreset)
-    ├── rd_plus_plus/         ← RD++ (knowledge distillation, reverse decoder)
-    └── simplenet/            ← SimpleNet (WideResNet-50-2 + discriminator)
-```
-
----
-
-## Models
-
-| Model | Backbone | Method |
-|---|---|---|
-| [AnomalyDINO](models/anomalydino/) | DINOv2 ViT-B/14 | Frozen features + memory bank |
-| [PatchCore](models/patchcore/) | WideResNet-50-2 | Coreset subsampling |
-| [RD++](models/rd_plus_plus/) | WideResNet-50-2 | Reverse distillation + multi-projection |
-| [SimpleNet](models/simplenet/) | WideResNet-50-2 | Feature adaptation + discriminator |
-
----
-
-## Benchmark CLI
-
-```bash
-# Single model
-python benchmark/run.py --dataset casting --model anomalydino
-
-# All models
-python benchmark/run.py --dataset casting --all-models
-
-# Few-shot evaluation (sweep over n_train = 10, 25, 50, 100)
-python benchmark/run.py --dataset casting --model patchcore --few-shot
-
-# Custom settings
-python benchmark/run.py --dataset casting --model patchcore \
-    --n-train-ok 50 --seeds 42 1337 2026 --preprocessing-mode high_accuracy
-
-# Validate dataset only (no training)
-python benchmark/run.py --dataset casting --validate-only
-
-# Aggregate existing results
-python benchmark/run.py --dataset casting --aggregate-only
-```
-
-Configuration in [benchmark/config.yaml](benchmark/config.yaml) provides
-defaults; CLI flags override them.
-
----
-
-## Preprocessing modes
-
-| Mode | Resize | Final size | Use case |
+| Method | Backbone | Principle | Implementation |
 |---|---|---|---|
-| `baseline` (default) | Shortest edge → 256 + center crop | 224×224 | Official benchmark |
-| `high_accuracy` | Square resize | 448×448 | Maximum accuracy |
-| `edge_safe` | Keep aspect + pad | 224×224 | No cropping edge artifacts |
+| [PatchCore](models/patchcore/README.md) | ResNet-50 | memory bank with coreset, nearest neighbours | anomalib 1.2.0 |
+| [RD++](models/rd_plus_plus/README.md) | WideResNet-50-2 | reverse distillation with projection layers | derived from the official code |
+| [SimpleNet](models/simplenet/README.md) | WideResNet-50-2 | discriminator trained on noisy features | reimplementation, see limitations |
+| [AnomalyDINO](models/anomalydino/README.md) | DINOv2 ViT-S/14 | memory bank of DINOv2 patches | reimplementation |
 
-All modes apply ImageNet normalization. No augmentations.
+The method is specified in [docs/benchmark_protocol.md](docs/benchmark_protocol.md),
+the changes against the first version in [CHANGES.md](CHANGES.md).
 
----
+## Structure
 
-## Running Tests
-
-```bash
-python -m pytest tests/ -v
+```
+benchmark/     command line, orchestration, GPU check, configuration (host)
+shared/        splits, preprocessing, threshold, metrics, results, profiling
+models/        one directory per method: Dockerfile, source code, README
+tools/         comparison of results, dataset inspection, reports, code check
+tests/         test suite; tests/reference/ holds frozen original modules
+docs/          protocol and runbook
+experiments/   reference results of April 2026, read-only
+archive/       old logs, reports and scripts, not used by the code
 ```
 
----
+Created locally and not versioned: `datasets/`, `splits_v2/`. New results go to
+`experiments_v2/`.
 
 ## Requirements
 
-- Docker with NVIDIA Container Toolkit (`nvidia-docker2`)
-- GPU with CUDA support (runs on CPU too, but significantly slower)
-- Python 3.10+ (for benchmark CLI on host)
+- Linux with an NVIDIA GPU, driver and `nvidia-smi`. The benchmark refuses to run
+  without them, because it checks that the GPU is free.
+- Docker with Compose v2 and the NVIDIA Container Toolkit
+- Python 3.10 or newer on the host
+- Internet access: the containers download the backbone weights
+- About 40 GB of disk space for the main benchmark (saved detectors, checkpoints)
 
-Host-side Python dependencies (installed via `pip install -r requirements.txt`):
-torch, torchvision, numpy, scikit-learn, scipy, PyYAML, Pillow, pytest
+The reference results come from an RTX 3090 (24 GB).
+
+## Installation
+
+```bash
+git clone <repository> Test_modelu_v2
+cd Test_modelu_v2
+python3 -m venv .venv && source .venv/bin/activate
+bash setup.sh        # creates datasets/ and installs the host dependencies
+
+# Build the images; skip this if they already exist (see below)
+for m in patchcore rd_plus_plus simplenet anomalydino; do
+    docker compose -f models/$m/docker-compose.yml build
+done
+```
+
+Keep existing images. Direct dependencies are pinned, indirect ones are not, so a
+rebuilt image can contain other library versions.
+
+The host itself needs only NumPy, PyYAML and Pillow; the other packages in
+`requirements.txt` are for the test suite.
+
+## Data
+
+The datasets are not part of the repository. The image counts are checked before
+every run and must match `shared/dataset_registry.py`.
+
+| ID | Source | OK images | NOK images | Masks |
+|---|---|---:|---:|---|
+| `bottle` | MVTec AD, Bottle | 229 (209 train, 20 test) | 63 | yes |
+| `wood` | MVTec AD, Wood | 266 (247 train, 19 test) | 60 | yes |
+| `pcb1` | VisA, PCB1 | 1004 | 100 | yes |
+| `casting` | Kaggle, Casting Product 512×512 | 519 | 781 | no |
+| `can` | MVTec AD 2, Can (public test set) | 412 train, 46 validation, 72 test | 90 | yes |
+| `vial` | MVTec AD 2, Vial (public test set) | 291 train, 41 validation, 35 test | 105 | yes |
+
+`bottle`, `wood`, `pcb1` and `casting` use a flat layout:
+
+```
+datasets/<id>/ok/       defect-free images
+datasets/<id>/nok/      defective images
+datasets/<id>/masks/    optional, same file stem as the image in nok/
+```
+
+The OK images of `bottle` and `wood` must be named `train_*` and `test_*` according
+to the published split. The prefix decides which images form the test set.
+
+`can` and `vial` keep the published layout one level deeper:
+
+```
+datasets/can/can/train/good/
+datasets/can/can/validation/good/
+datasets/can/can/test_public/good/
+datasets/can/can/test_public/bad/
+datasets/can/can/test_public/ground_truth/bad/    <image>_mask.png
+```
+
+A dataset directory must not be a symbolic link, because the link target is not
+visible in the containers. To use data stored elsewhere, create hard links (same
+file system) or a bind mount:
+
+```bash
+cp -alL /path/to/datasets/. datasets/
+# or
+sudo mount --bind /path/to/datasets datasets
+```
+
+Check a dataset without starting a model:
+
+```bash
+python benchmark/run.py --dataset bottle --validate-only
+python tools/inspect_dataset.py --dataset bottle    # dimensions, masks, alignment
+```
+
+## Usage
+
+```bash
+# All methods with all training images and seeds 42, 1337, 2026
+python benchmark/run.py --dataset bottle --all-models
+
+# One method and one seed
+python benchmark/run.py --dataset bottle --model patchcore --seeds 42
+
+# Few-shot study: all training sizes of the dataset, seed 42 only
+python benchmark/run.py --dataset bottle --all-models --mode fewshot
+
+# Other training size or preprocessing
+python benchmark/run.py --dataset bottle --model patchcore --n-train-ok 50
+python benchmark/run.py --dataset bottle --model patchcore --preprocessing-mode high_accuracy
+
+# Rebuild summary.json from existing results
+python benchmark/run.py --dataset bottle --all-models --aggregate-only
+```
+
+Defaults are in [benchmark/config.yaml](benchmark/config.yaml), all options in
+`python benchmark/run.py --help`. The exit code is 0 on success, 1 if a run failed
+and 2 if nothing could be started or the benchmark was stopped.
+
+What to expect:
+
+- **Finished runs are skipped** if their fingerprint (configuration, dataset, split,
+  code) matches. Otherwise the command ends with an error before it starts anything.
+  Existing results are never overwritten.
+- **The GPU must be free.** A compute process of anybody else prevents a start and
+  stops a running container. Graphics processes are allowed up to a total of 100 MiB;
+  change this with `--gpu-display-limit-mb`.
+- **Failed runs** are moved to `experiments_v2/_aborted/` with the reason in
+  `aborted.json`.
+- **Output directories** must start with `experiments_` and `splits_`. The reference
+  directory `experiments/` is refused.
+
+## Outputs
+
+```
+experiments_v2/<dataset>/<model>/mode=<mode>/n_train=<N>/
+├── summary.json          mean and standard deviation over the seeds
+└── seed=<seed>/
+    ├── results.json      metrics, configuration, environment, fingerprint
+    ├── predictions.csv   score, label and prediction of every test image
+    ├── profile.json      latency and memory of the saved detector
+    ├── detector.json     detector configuration and reference scores
+    └── detector.pt       tensors needed for inference (not versioned)
+```
+
+Use `profile.json` for latency and memory. The `runtime` block of `results.json`
+exists only for comparison with the reference results; its values are not comparable
+between methods. The fields are described in the
+[protocol](docs/benchmark_protocol.md#6-latency-and-memory).
+
+## Reproduction
+
+```bash
+# Compare new results with the reference results
+python tools/compare_results.py --dataset bottle --seed 42
+
+# Show that the computation code still equals the original version
+python tools/ast_check.py
+
+# Few-shot tables of the reference results
+python tools/fewshot_report.py --experiments-root experiments
+```
+
+The comparison lists AUROC, AU-PR, FN, FP and the threshold of every run and ends
+with exit code 1 if a value is outside the tolerance in `benchmark/config.yaml`.
+
+Exact equality on a GPU is not guaranteed. PatchCore and AnomalyDINO do not train a
+network and should differ only in the last digits. RD++ and SimpleNet are trained;
+some CUDA operations are not deterministic, so the results can differ slightly.
+
+The complete procedure for the benchmark computer, including backups, is in
+[docs/BRNO_RUNBOOK.md](docs/BRNO_RUNBOOK.md).
+
+## Tests
+
+```bash
+python -m pytest
+```
+
+The tests need neither a GPU nor Docker nor the datasets. The PatchCore part of
+`tests/test_adapters.py` is skipped if anomalib is not installed. These adapter
+tests build the full networks with random weights and take a few minutes; leave them
+out with `--ignore=tests/test_adapters.py`.
+
+## Known limitations
+
+- **PCB1 is not the official VisA split.** The test images are the last 100 OK images
+  by file name. By file number, only 12 of them belong to the official test set, so
+  the results are not comparable with published ones.
+- **SimpleNet deviates from the published method** and fails on some datasets: its
+  reference AUROC on Casting is 0.41–0.67. It does not represent the published
+  SimpleNet and will be replaced separately.
+- **All methods use the same preprocessing** (224×224 centre crop), which differs from
+  the settings in the original papers. The crop removes the image border, so defects
+  there are not visible to any method.
+- **Seeds do not always change the data.** With all training images, the three seeds of
+  Can and Vial use identical images. For deterministic methods, the standard deviation
+  there says nothing about the variability of the data.
+- **AU-PRO** is available for RD++ only and uses only defective images. Its value on
+  PCB1 is unusually low (0.22–0.25) and has not been explained yet.
+- **Not everything is pinned:** indirect Python dependencies, the revision of the DINOv2
+  repository and of the PatchCore backbone weights.
+- **The GPU is checked at intervals** (5 s, 2 s during profiling). A foreign process that
+  starts and ends between two samples is not noticed.
+- **The reference results** have no commit ID (`git_sha` is "unknown"), and at least one
+  foreign process used the GPU during the PCB1 runs. Their latency and memory values
+  should not be used.
+
+## Licence
+
+No licence has been chosen for this repository yet. The origin and licences of adopted
+code, libraries, weights and datasets are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

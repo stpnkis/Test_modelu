@@ -1,58 +1,52 @@
-# RD++ — Revisiting Reverse Distillation for Anomaly Detection
+# RD++
 
-Implementation of **RD++** (Tran Dinh Tien et al., CVPR 2023) for
-anomaly detection benchmarking.
-
-## Official benchmark
+RD++ (Tran Dinh Tien et al., CVPR 2023), derived from the
+[official code](https://github.com/tientrandinh/Revisiting-Reverse-Distillation).
 
 ```bash
-# From the repository root
-python benchmark/run.py --dataset casting --model rd_plus_plus
-
-# Few-shot evaluation
-python benchmark/run.py --dataset casting --model rd_plus_plus --few-shot
+python benchmark/run.py --dataset bottle --model rd_plus_plus
 ```
 
-The entrypoint inside the Docker container is `src/run_benchmark.py`,
-invoked automatically by `benchmark/orchestrator.py`.
+## Method
 
-## Source files
+1. A frozen WideResNet-50-2 (torchvision, `IMAGENET1K_V1`) provides features of
+   `layer1`, `layer2` and `layer3`.
+2. Projection layers and a bottleneck compress them, a decoder reconstructs them.
+3. Training uses defect-free images and the same images with a noise patch. The loss
+   combines the reconstruction of the encoder features with optimal transport,
+   reconstruction and contrast terms of the projections.
+4. The anomaly map is the sum of the cosine distances between encoder and decoder of
+   all three layers, smoothed with a Gaussian filter (σ = 4). The image score is its
+   maximum.
+
+| Parameter | Value |
+|---|---|
+| Image size | 224 (benchmark preprocessing) |
+| Batch size | 16, optimizer step every 2 batches |
+| Epochs | up to 200, stops after 30 epochs without improvement |
+| Learning rate | 1e-3 projections, 5e-3 decoder and bottleneck (Adam) |
+| Weight of the projection loss | 0.2 |
+
+## Differences from the official code
+
+- Gaussian-filtered noise instead of simplex noise
+- Best epoch chosen by the training loss
+- Shared benchmark preprocessing (centre crop 224)
+
+## Notes
+
+- RD++ is the only method whose anomaly maps are evaluated (AU-PRO, only for datasets
+  with masks).
+- The smoothing runs on the CPU and is part of the latency in `profile.json`.
+- `train.py` falls back to a simpler loss if `geomloss` is missing. The image contains
+  `geomloss`; the log would show a warning otherwise.
+
+## Files
 
 | File | Purpose |
-|------|---------|
-| `src/run_benchmark.py` | Benchmark entrypoint — trains, scores, computes metrics via `shared/` |
-| `src/train.py` | RD++ training (encoder–decoder distillation + multi-projection) |
+|---|---|
+| `src/run_benchmark.py` | training, scoring, metrics |
+| `src/train.py` | networks, losses, training loop |
+| `src/detector.py` | loads the saved detector for profiling |
 
-All benchmark logic (splits, thresholding, metrics, results I/O, runtime
-profiling, seed handling) lives in `shared/` and is shared across all models.
-
-## Algorithm overview
-
-1. **Encoder** — Frozen pretrained WideResNet-50-2 extracts multi-scale features
-2. **Bottleneck (OCE-BN)** — Aggregates and compresses multi-scale features
-3. **Decoder** — Reverse ResNet with transposed convolutions reconstructs encoder features
-4. **Multi-Projection Layer** — Projects encoder features for SSOT regularisation
-5. **Pseudo-Anomaly Generation** — Structured noise injected during training
-
-**Anomaly scoring**: sum of `1 − cosine_similarity(encoder, decoder)` at each
-scale, smoothed with Gaussian (σ=4). Image score = max(anomaly_map).
-
-RD++ is the only model in this benchmark that produces pixel-level anomaly maps,
-so AU-PRO is reported only for RD++ (when ground-truth masks are available).
-
-## Hyperparameters
-
-| Parameter           | Default | Description                           |
-|---------------------|---------|---------------------------------------|
-| `image_size`        | 256     | Input image size (square)             |
-| `batch_size`        | 16      | Training batch size                   |
-| `epochs`            | 200     | Max training epochs (early stopping)  |
-| `proj_lr`           | 1e-3    | Projection layer learning rate (Adam) |
-| `distill_lr`        | 5e-3    | Decoder + BN learning rate (Adam)     |
-| `weight_proj`       | 0.2     | Weight for projection loss            |
-| `patience`          | 30      | Early stopping patience               |
-
-## Requirements
-
-- Docker with NVIDIA Container Toolkit
-- GPU with CUDA support
+Origin and licences: [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)

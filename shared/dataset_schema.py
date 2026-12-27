@@ -1,12 +1,8 @@
 """
-Dataset schema validation — fail-fast checks before any experiment runs.
+Dataset validation: fail before any experiment starts.
 
-Validates:
-- existence of ok/ and nok/ directories
-- file counts (non-empty)
-- supported image extensions
-- naming consistency
-- mask-to-NOK correspondence (if masks/ present)
+Checks that the expected directories exist and contain images, that there are no
+unsupported files, and that every mask belongs to a NOK image.
 """
 
 from __future__ import annotations

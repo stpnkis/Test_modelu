@@ -1,32 +1,33 @@
 """
-Deterministic split manager — single source of truth for train/val/test splits.
+Deterministic split manager: the only source of train/val/test splits.
 
-Produces a JSON manifest that all models must consume.  No model is
-permitted to use its own local split logic.
+Every split is a directory tree with a JSON manifest that all models consume:
 
-Split structure:
-    train/ok/      — normal images for training
-    val/ok/        — normal images for threshold calibration
-    test/ok/       — normal images for evaluation
-    test/nok/      — defective images for evaluation
+    train/ok/      normal images for training
+    val/ok/        normal images for threshold calibration
+    test/ok/       normal images for evaluation
+    test/nok/      defective images for evaluation
 
-Supports two split policies (see ``shared/dataset_registry.py``):
+Split policies (see ``shared/dataset_registry.py``):
 
-  ``official_test`` — MVTec AD, VisA:
-      The official test set (test/ok + test/nok) is preserved exactly.
-      val/ok is carved from the official train/ok pool only.
-      test images are NEVER reshuffled.
+  ``official_test`` (MVTec AD):
+      The published test set is kept as is; val/ok is taken from the published
+      training images.
 
-  ``custom_holdout`` — Kaggle Casting:
-      A fixed hold-out test set is created once per seed, then frozen.
-      val/ok and test/ok are drawn from the OK pool before training.
+  ``positional_holdout`` (VisA PCB1):
+      Same procedure, but the test images are simply the last ones in sorted
+      order. This is NOT the published VisA split.
 
-Few-shot invariant:
-    For the same ``(dataset_id, seed)``, val and test remain constant
-    across all ``n_train`` values.  Only the train/ok subset changes.
+  ``custom_holdout`` (Kaggle Casting):
+      test/ok and val/ok are drawn from the OK pool with the seed.
 
-Few-shot subset nesting:
-    k=10 ⊂ k=25 ⊂ k=50 ⊂ … ⊂ k=full.
+  ``fixed_official`` (MVTec AD 2):
+      Published train, validation and public test sets are used unchanged.
+
+For a fixed ``(dataset_id, seed)`` val and test do not depend on ``n_train``,
+and the training subsets are nested.
+
+An existing split is never replaced silently, see ``create_split``.
 """
 
 from __future__ import annotations
@@ -41,8 +42,18 @@ from typing import Any, Dict, List, Optional, Set
 
 from shared.dataset_schema import IMAGE_EXTENSIONS
 from shared.dataset_registry import get_dataset_config, DatasetConfig
+from shared.fingerprint import (
+    dataset_fingerprint,
+    describe_image,
+    image_records,
+    split_fingerprint,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class SplitExistsError(RuntimeError):
+    """An existing split differs from the requested one and is kept."""
 
 
 def _list_images(directory: Path) -> List[Path]:
@@ -109,8 +120,12 @@ def create_split(
     n_train: int,
     seed: int = 42,
     link_mode: str = "symlink",
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
     """Create a deterministic train/val/test split and write a JSON manifest.
+
+    If the split already exists with the same images, it is kept and its manifest
+    is returned. If it differs, the call fails unless ``overwrite`` is set.
 
     Dispatches to the correct split policy based on the dataset registry.
 
@@ -128,6 +143,7 @@ def create_split(
         seed:         Random seed for reproducibility.
         link_mode:    ``"symlink"`` | ``"hardlink"`` | ``"copy"`` with
                       automatic fallback.
+        overwrite:    Replace an existing split that differs.
 
     Returns:
         The manifest dictionary (also saved to disk).
@@ -135,6 +151,7 @@ def create_split(
     Raises:
         ValueError:  If there are not enough OK images.
         KeyError:    If dataset_id is not in the registry.
+        SplitExistsError: If a different split already exists.
     """
     cfg = get_dataset_config(dataset_id)
 
@@ -142,17 +159,17 @@ def create_split(
     if cfg.data_subdir:
         dataset_dir = str(Path(dataset_dir) / cfg.data_subdir)
 
-    if cfg.split_policy == "official_test":
+    if cfg.split_policy in ("official_test", "positional_holdout"):
         return _create_split_official_test(
-            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg
+            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg, overwrite
         )
     elif cfg.split_policy == "custom_holdout":
         return _create_split_custom_holdout(
-            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg
+            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg, overwrite
         )
     elif cfg.split_policy == "fixed_official":
         return _create_split_fixed_official(
-            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg
+            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg, overwrite
         )
     else:
         raise ValueError(f"Unknown split policy: {cfg.split_policy}")
@@ -166,22 +183,19 @@ def _create_split_official_test(
     seed: int,
     link_mode: str,
     cfg: DatasetConfig,
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Split for datasets with official test sets (MVTec AD, VisA).
+    """Split for ``official_test`` and ``positional_holdout`` datasets.
 
-    The official test/ok and test/nok are preserved exactly.
-    val/ok and train/ok are carved from the official train/ok pool only.
-    The seed controls which train/ok images become val/ok, and which
-    subset of the remaining pool is used for training at each n_train.
+    The test images do not depend on the seed. val/ok and train/ok are taken
+    from the remaining OK images only:
 
-    Pool allocation:
-      1. Identify official train_ok and test_ok by filename prefix (MVTec)
-         or by positional convention (fallback for non-prefixed datasets)
-      2. Shuffle only the train_ok pool with the seed
-      3. val_ok = first cfg.val_ok_count images from shuffled train pool
-      4. train_ok = next n_train images (nested subsets guaranteed)
-      5. test_ok = official test OK (untouched)
-      6. test_nok = all NOK images (untouched)
+      1. Separate test and training images by filename prefix, or by position
+         in sorted order if the files have no prefix.
+      2. Shuffle the training images with the seed.
+      3. val/ok = first ``val_ok_count`` images.
+      4. train/ok = next ``n_train`` images, so smaller subsets are nested.
+      5. test/nok = all NOK images.
     """
     dataset_dir = Path(dataset_dir).resolve()
     splits_root = Path(splits_root)
@@ -202,16 +216,10 @@ def _create_split_official_test(
             f"found {total_ok}. Check dataset or update registry."
         )
 
-    # ── Identify official train/test pools ──────────────────────────
-    # Primary strategy: MVTec-style prefix detection.
-    # OK images are named test_*.png (official test) and train_*.png
-    # (official train).  We detect membership by filename prefix so that
-    # alphabetical sort order NEVER corrupts the split.  (test_* sorts
-    # before train_* alphabetically, so any positional slice would be wrong.)
-    #
-    # Fallback: positional convention — last cfg.official_test_ok images in
-    # sorted order.  Only used when the ok/ directory does NOT contain files
-    # with both test_ and train_ prefixes (e.g. a different naming scheme).
+    # ── Separate training and test images ────────────────────────────
+    # MVTec files are named train_*.png and test_*.png. The prefix has to decide,
+    # because "test_" sorts before "train_" and slicing by position would mix the
+    # two groups. Datasets without prefixes use the last images as the test set.
     test_prefix_ok = [f for f in ok_images if f.name.startswith("test_")]
     train_prefix_ok = [f for f in ok_images if f.name.startswith("train_")]
     all_covered_by_prefix = (
@@ -219,7 +227,6 @@ def _create_split_official_test(
     )
 
     if all_covered_by_prefix and test_prefix_ok and train_prefix_ok:
-        # Explicit membership: filenames carry their own provenance label.
         official_test_ok = test_prefix_ok
         official_train_pool = train_prefix_ok
         logger.info(
@@ -229,14 +236,11 @@ def _create_split_official_test(
             len(official_test_ok),
         )
     else:
-        # Fallback: positional convention.
-        # Only reached for non-MVTec datasets without prefix filenames.
         official_train_pool = ok_images[: cfg.official_train_ok]
         official_test_ok = ok_images[cfg.official_train_ok :]
         logger.warning(
-            "Official split [%s]: no test_/train_ prefix found — "
-            "falling back to positional convention "
-            "(train=%d, test=%d). Verify dataset filenames.",
+            "Positional split [%s]: no test_/train_ prefix found, the last images "
+            "in sorted order are the test set (train=%d, test=%d).",
             dataset_id,
             len(official_train_pool),
             len(official_test_ok),
@@ -257,7 +261,8 @@ def _create_split_official_test(
         )
 
     logger.info(
-        "Official test split: %d OK + %d NOK (preserved, not reshuffled)",
+        "Test images [%s]: %d OK + %d NOK (independent of the seed)",
+        cfg.split_policy,
         len(official_test_ok),
         len(nok_images),
     )
@@ -280,7 +285,6 @@ def _create_split_official_test(
     val_ok = shuffled_train[:val_ok_count]
     train_ok = shuffled_train[val_ok_count : val_ok_count + n_train]
 
-    # ── Safety guards: strict provenance checks ───────────────────────
     _validate_official_test_provenance(
         dataset_id=dataset_id,
         train_ok=train_ok,
@@ -299,7 +303,8 @@ def _create_split_official_test(
         val_ok=val_ok,
         test_ok=official_test_ok,
         nok_images=nok_images,
-        split_policy="official_test",
+        split_policy=cfg.split_policy,
+        overwrite=overwrite,
     )
 
 
@@ -310,19 +315,15 @@ def _validate_official_test_provenance(
     val_ok: List[Path],
     test_ok: List[Path],
 ) -> None:
-    """Raise ValueError if any official-test provenance rule is violated.
+    """Raise ValueError if training and test images are mixed.
 
-    Checks (only those applicable given the detected filename style):
-      1. test_ok contains no train_*.png files
-      2. train_ok contains no test_*.png files
-      3. val_ok contains no test_*.png files
-      4. train_ok, val_ok, test_ok are mutually disjoint
+    Checks that no ``train_*`` file is in test/ok, no ``test_*`` file is in
+    train/ok or val/ok, and that the three sets are disjoint.
     """
     test_names = {p.name for p in test_ok}
     train_names = {p.name for p in train_ok}
     val_names = {p.name for p in val_ok}
 
-    # Prefix leakage checks (only meaningful when prefix naming is used)
     bad = [p.name for p in test_ok if p.name.startswith("train_")]
     if bad:
         raise ValueError(
@@ -342,7 +343,6 @@ def _validate_official_test_provenance(
             f"val_ok — official test images leaked into validation: {bad[:5]}"
         )
 
-    # Disjointness
     tv = train_names & val_names
     if tv:
         raise ValueError(
@@ -371,19 +371,13 @@ def _create_split_custom_holdout(
     seed: int,
     link_mode: str,
     cfg: DatasetConfig,
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Split for datasets without official test sets (Kaggle Casting).
+    """Split for datasets without a published test set (Kaggle Casting).
 
-    Creates one fixed hold-out test from the OK pool, then carves val/ok
-    and train/ok from the remainder. The hold-out is seed-dependent but
-    stable across n_train values (few-shot invariant).
-
-    Pool allocation:
-      1. Shuffle all OK with seed
-      2. test_ok = first cfg.custom_test_ok_count
-      3. val_ok = next cfg.val_ok_count
-      4. train_ok = next n_train (nested subsets)
-      5. test_nok = all NOK images
+    All OK images are shuffled with the seed and divided into test/ok, val/ok and
+    train/ok. The test set therefore differs between seeds, but not between
+    ``n_train`` values. test/nok = all NOK images.
     """
     dataset_dir = Path(dataset_dir).resolve()
     splits_root = Path(splits_root)
@@ -428,6 +422,7 @@ def _create_split_custom_holdout(
         test_ok=test_ok,
         nok_images=nok_images,
         split_policy="custom_holdout",
+        overwrite=overwrite,
     )
 
 
@@ -439,20 +434,21 @@ def _create_split_fixed_official(
     seed: int,
     link_mode: str,
     cfg: DatasetConfig,
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Split for datasets with fixed official train/val/test (MVTec AD 2).
+    """Split for datasets with published train/val/test sets (MVTec AD 2).
 
-    The official split is preserved exactly — no reshuffling of val or test.
-    All seeds produce identical test and val sets.  The seed only affects
-    which subset of train images is used when ``n_train < total_train``
-    (few-shot mode).
+    Validation and test images are identical for all seeds. The seed only selects
+    the training subset when ``n_train`` is smaller than the full training set, so
+    with full training data all seeds use the same images.
 
-    Expected directory layout:
-        <dataset_dir>/train/good/              — OK training images
-        <dataset_dir>/validation/good/         — OK validation images
-        <dataset_dir>/test_public/good/        — OK test images
-        <dataset_dir>/test_public/bad/         — NOK test images
-        <dataset_dir>/test_public/ground_truth/bad/ — masks (optional)
+    Expected layout::
+
+        <dataset_dir>/train/good/
+        <dataset_dir>/validation/good/
+        <dataset_dir>/test_public/good/
+        <dataset_dir>/test_public/bad/
+        <dataset_dir>/test_public/ground_truth/bad/   (masks, optional)
     """
     dataset_dir = Path(dataset_dir).resolve()
     splits_root = Path(splits_root)
@@ -533,6 +529,7 @@ def _create_split_fixed_official(
         split_policy="fixed_official",
         masks_dir=masks_dir,
         mask_stem_transform=mask_stem_transform,
+        overwrite=overwrite,
     )
 
 
@@ -551,8 +548,9 @@ def _write_split(
     split_policy: str,
     masks_dir: Optional[Path] = None,
     mask_stem_transform: Optional[Any] = None,
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Build the split directory tree, link files, and write the manifest.
+    """Build the split directory tree, link the files and write the manifest.
 
     Args:
         masks_dir: Override default mask source (dataset_dir/masks).
@@ -560,14 +558,18 @@ def _write_split(
             stems (e.g. strip ``_mask`` suffix for MVTec AD 2).
     """
     split_dir = splits_root / dataset_id / f"seed{seed}" / f"n{n_train}"
-    if split_dir.exists():
-        shutil.rmtree(split_dir)
+
+    # Build next to the final location: an existing split stays untouched until
+    # the new one is complete, and relative symlinks survive the rename.
+    staging_dir = split_dir.with_name(f".{split_dir.name}.staging")
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
 
     dirs = {
-        "train_ok": split_dir / "train" / "ok",
-        "val_ok": split_dir / "val" / "ok",
-        "test_ok": split_dir / "test" / "ok",
-        "test_nok": split_dir / "test" / "nok",
+        "train_ok": staging_dir / "train" / "ok",
+        "val_ok": staging_dir / "val" / "ok",
+        "test_ok": staging_dir / "test" / "ok",
+        "test_nok": staging_dir / "test" / "nok",
     }
     for d in dirs.values():
         d.mkdir(parents=True)
@@ -576,7 +578,7 @@ def _write_split(
     masks_src = masks_dir if masks_dir is not None else dataset_dir / "masks"
     has_masks = masks_src.is_dir() and any(masks_src.iterdir())
     if has_masks:
-        test_masks_dir = split_dir / "test" / "masks"
+        test_masks_dir = staging_dir / "test" / "masks"
         test_masks_dir.mkdir(parents=True)
 
     # ── Link files ───────────────────────────────────────────────────
@@ -609,6 +611,12 @@ def _write_split(
                 _create_link(mask_path, test_masks_dir / norm_mask, link_mode)
 
     # ── Manifest ─────────────────────────────────────────────────────
+    images = {
+        "train_ok": image_records(train_ok, train_names, dataset_dir),
+        "val_ok": image_records(val_ok, val_names, dataset_dir),
+        "test_ok": image_records(test_ok, test_ok_names, dataset_dir),
+        "test_nok": image_records(nok_images, test_nok_names, dataset_dir),
+    }
     manifest = {
         "dataset_id": dataset_id,
         "seed": seed,
@@ -630,19 +638,74 @@ def _write_split(
             "test_ok": test_ok_names,
             "test_nok": test_nok_names,
         },
+        "dataset_sha256": dataset_fingerprint(dataset_dir),
+        "split_sha256": split_fingerprint(images),
+        "images": images,
     }
 
-    manifest_path = split_dir / "manifest.json"
-    save_manifest(manifest, manifest_path)
+    save_manifest(manifest, staging_dir / "manifest.json")
+    manifest = _publish_split(staging_dir, split_dir, manifest, overwrite)
 
     logger.info(
-        "Split created [%s]: train=%d  val=%d  test_ok=%d  test_nok=%d",
+        "Split ready [%s]: train=%d  val=%d  test_ok=%d  test_nok=%d",
         split_policy,
         len(train_names),
         len(val_names),
         len(test_ok_names),
         len(test_nok_names),
     )
+    return manifest
+
+
+# Fields that may differ between two splits with the same content.
+_LOCATION_FIELDS = ("split_dir", "link_mode")
+
+
+def _split_content(split_dir: Path) -> Dict[str, str]:
+    """Map every file of a split, except the manifest, to its SHA-256."""
+    return {
+        path.relative_to(split_dir).as_posix(): (
+            describe_image(path)["sha256"] if path.exists() else "missing"
+        )
+        for path in split_dir.rglob("*")
+        if path.is_symlink() or path.is_file()
+        if path.name != "manifest.json"
+    }
+
+
+def _same_split(existing_dir: Path, new_dir: Path, new: Dict[str, Any]) -> bool:
+    """Compare an existing split with a new one, manifest and files."""
+    manifest_path = existing_dir / "manifest.json"
+    if not manifest_path.exists():
+        return False
+    existing = load_manifest(manifest_path)
+    for field in _LOCATION_FIELDS:
+        existing.pop(field, None)
+    expected = {k: v for k, v in new.items() if k not in _LOCATION_FIELDS}
+    return existing == expected and _split_content(existing_dir) == _split_content(
+        new_dir
+    )
+
+
+def _publish_split(
+    staging_dir: Path, split_dir: Path, manifest: Dict[str, Any], overwrite: bool
+) -> Dict[str, Any]:
+    """Move a finished split into place without replacing a different one."""
+    if split_dir.exists():
+        if _same_split(split_dir, staging_dir, manifest):
+            shutil.rmtree(staging_dir)
+            logger.info("Existing split is identical, keeping %s", split_dir)
+            return load_manifest(split_dir / "manifest.json")
+        if not overwrite:
+            shutil.rmtree(staging_dir)
+            raise SplitExistsError(
+                f"Split {split_dir} already exists and differs from the requested "
+                f"one (changed dataset, changed files or incomplete split). "
+                f"Nothing was changed. Use --overwrite-splits to replace it."
+            )
+        logger.warning("Replacing existing split %s", split_dir)
+        shutil.rmtree(split_dir)
+    staging_dir.rename(split_dir)
     return manifest
 
 

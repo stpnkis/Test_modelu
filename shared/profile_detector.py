@@ -167,9 +167,7 @@ def profile_run(
     peak = _memory_mb(device, peak=True)
 
     # After the measurement, because larger batches would raise the memory peak.
-    score_check = check_scores(
-        score, load_image, info["reference"], device, tolerance
-    )
+    score_check = check_scores(score, load_image, info["reference"], device, tolerance)
 
     profile = {
         **{key: info[key] for key in ("dataset_id", "model_name", "seed")},

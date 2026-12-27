@@ -48,8 +48,16 @@ def saved(tmp_path):
     config = {"scale": 0.5}
     scores = _load(config, state, CPU)(images)
     save_detector(
-        tmp_path / "experiments", "tiny", "linear", 42, config, state, paths, scores,
-        batch_size=1, n_train=5,
+        tmp_path / "experiments",
+        "tiny",
+        "linear",
+        42,
+        config,
+        state,
+        paths,
+        scores,
+        batch_size=1,
+        n_train=5,
     )
     run_dir = tmp_path / "experiments/tiny/linear/mode=baseline/n_train=5/seed=42"
     return run_dir, state, paths, scores

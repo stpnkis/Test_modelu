@@ -948,8 +948,7 @@ def train_rd_plus_plus(
             break
 
     logger.info(
-        f"Best checkpoint: {best_ckpt_path}  "
-        f"(epoch {best_epoch}, loss={best_loss:.4f})"
+        f"Best checkpoint: {best_ckpt_path}  (epoch {best_epoch}, loss={best_loss:.4f})"
     )
     return str(best_ckpt_path)
 

@@ -85,7 +85,9 @@ def runs(request, reference_code, tmp_path_factory):
         del DATASET_CONFIGS["tiny"]
     _harness("run", model, reference_code, work, Path("old"))
     _harness("run", model, REPO_ROOT, work, Path("new"))
-    relative = Path("tiny", model, "mode=baseline", f"n_train={N_TRAIN}", f"seed={SEED}")
+    relative = Path(
+        "tiny", model, "mode=baseline", f"n_train={N_TRAIN}", f"seed={SEED}"
+    )
     yield model, work, work / "old" / relative, work / "new" / relative
     shutil.rmtree(work)  # up to 1.8 GB of model files
 

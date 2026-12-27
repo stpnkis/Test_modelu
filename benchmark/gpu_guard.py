@@ -229,9 +229,7 @@ class GpuMonitor:
             self.sleep(CONFIRM_DELAY_S)
             second = self._snapshot()
             if second is not None:
-                confirmed = [
-                    p for p in self._foreign(second) if p.pid in suspects
-                ]
+                confirmed = [p for p in self._foreign(second) if p.pid in suspects]
         self._record(snapshot)
         if confirmed:
             listed = ", ".join(map(str, confirmed))

@@ -15,17 +15,13 @@ Covers:
 
 from __future__ import annotations
 
-import json
-import shutil
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from shared.split_manager import create_split, load_split_manifest, get_split_dir
-from shared.dataset_registry import DatasetConfig, DATASET_CONFIGS
-
+from shared.dataset_registry import DATASET_CONFIGS, DatasetConfig
+from shared.split_manager import create_split, load_split_manifest
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -96,7 +92,9 @@ def custom_dataset(tmp_path):
 def _patch_registry(config: DatasetConfig):
     """Context manager to inject a test config into the dataset registry."""
     patched = {**DATASET_CONFIGS, config.dataset_id: config}
-    return patch("shared.split_manager.get_dataset_config", side_effect=lambda did: patched[did])
+    return patch(
+        "shared.split_manager.get_dataset_config", side_effect=lambda did: patched[did]
+    )
 
 
 # ── Official Test Policy Tests ───────────────────────────────────────────────
@@ -110,8 +108,12 @@ class TestOfficialTestPolicy:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         # Official test should be exactly 10 images
         assert m["counts"]["test_ok"] == 10
@@ -125,8 +127,12 @@ class TestOfficialTestPolicy:
         for seed in [42, 1337, 2026]:
             with _patch_registry(MOCK_OFFICIAL_CONFIG):
                 m = create_split(
-                    str(ds), str(splits_root), "test_official",
-                    n_train=20, seed=seed, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_official",
+                    n_train=20,
+                    seed=seed,
+                    link_mode="copy",
                 )
             manifests[seed] = m
 
@@ -139,8 +145,12 @@ class TestOfficialTestPolicy:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
 
         val_set = set(m["files"]["val_ok"])
@@ -152,8 +162,12 @@ class TestOfficialTestPolicy:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=40, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=40,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["train_ok"] == 40
         assert m["counts"]["val_ok"] == 10
@@ -167,8 +181,12 @@ class TestCustomHoldoutPolicy:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=50, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=50,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["test_ok"] == 15
         assert m["counts"]["val_ok"] == 10
@@ -182,8 +200,12 @@ class TestCustomHoldoutPolicy:
         for n in [10, 25, 50]:
             with _patch_registry(MOCK_CUSTOM_CONFIG):
                 m = create_split(
-                    str(ds), str(splits_root), "test_custom",
-                    n_train=n, seed=42, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_custom",
+                    n_train=n,
+                    seed=42,
+                    link_mode="copy",
                 )
             manifests[n] = m
 
@@ -201,12 +223,20 @@ class TestSplitDeterminism:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m1 = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
             m2 = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
 
         assert m1["files"]["train_ok"] == m2["files"]["train_ok"]
@@ -218,12 +248,20 @@ class TestSplitDeterminism:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m1 = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
             m2 = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=99, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=99,
+                link_mode="copy",
             )
 
         assert (
@@ -239,8 +277,12 @@ class TestDisjointness:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
 
         train = set(m["files"]["train_ok"])
@@ -255,8 +297,12 @@ class TestDisjointness:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
 
         train = set(m["files"]["train_ok"])
@@ -277,8 +323,12 @@ class TestFewShotNesting:
         for n in [5, 10, 25, 40]:
             with _patch_registry(MOCK_OFFICIAL_CONFIG):
                 m = create_split(
-                    str(ds), str(splits_root), "test_official",
-                    n_train=n, seed=42, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_official",
+                    n_train=n,
+                    seed=42,
+                    link_mode="copy",
                 )
             manifests[n] = m
 
@@ -287,7 +337,7 @@ class TestFewShotNesting:
             smaller = set(manifests[sizes[i]]["files"]["train_ok"])
             larger = set(manifests[sizes[i + 1]]["files"]["train_ok"])
             assert smaller.issubset(larger), (
-                f"n_train={sizes[i]} not a subset of n_train={sizes[i+1]}"
+                f"n_train={sizes[i]} not a subset of n_train={sizes[i + 1]}"
             )
 
     def test_nested_subsets_custom(self, custom_dataset):
@@ -296,8 +346,12 @@ class TestFewShotNesting:
         for n in [5, 10, 25, 50, 75]:
             with _patch_registry(MOCK_CUSTOM_CONFIG):
                 m = create_split(
-                    str(ds), str(splits_root), "test_custom",
-                    n_train=n, seed=42, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_custom",
+                    n_train=n,
+                    seed=42,
+                    link_mode="copy",
                 )
             manifests[n] = m
 
@@ -306,7 +360,7 @@ class TestFewShotNesting:
             smaller = set(manifests[sizes[i]]["files"]["train_ok"])
             larger = set(manifests[sizes[i + 1]]["files"]["train_ok"])
             assert smaller.issubset(larger), (
-                f"n_train={sizes[i]} not a subset of n_train={sizes[i+1]}"
+                f"n_train={sizes[i]} not a subset of n_train={sizes[i + 1]}"
             )
 
 
@@ -317,12 +371,20 @@ class TestFewShotInvariant:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m5 = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
             m25 = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=25, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=25,
+                seed=42,
+                link_mode="copy",
             )
 
         assert m5["files"]["val_ok"] == m25["files"]["val_ok"]
@@ -337,8 +399,12 @@ class TestCorrectCounts:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["train_ok"] == 20
 
@@ -346,8 +412,12 @@ class TestCorrectCounts:
         ds, splits_root = official_dataset
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_official",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_official",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["test_nok"] == 15
 
@@ -356,8 +426,12 @@ class TestCorrectCounts:
         with _patch_registry(MOCK_OFFICIAL_CONFIG):
             with pytest.raises(ValueError, match="Not enough"):
                 create_split(
-                    str(ds), str(splits_root), "test_official",
-                    n_train=5000, seed=42, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_official",
+                    n_train=5000,
+                    seed=42,
+                    link_mode="copy",
                 )
 
 
@@ -368,8 +442,12 @@ class TestLinkModes:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
         split_dir = Path(m["split_dir"])
         train_files = list((split_dir / "train" / "ok").iterdir())
@@ -381,8 +459,12 @@ class TestLinkModes:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="symlink",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="symlink",
             )
         split_dir = Path(m["split_dir"])
         train_files = list((split_dir / "train" / "ok").iterdir())
@@ -398,8 +480,12 @@ class TestManifestIO:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
         loaded = load_split_manifest(str(splits_root), "test_custom", 42, 5)
         assert loaded["dataset_id"] == "test_custom"
@@ -411,8 +497,12 @@ class TestManifestIO:
         ds, splits_root = custom_dataset
         with _patch_registry(MOCK_CUSTOM_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_custom",
-                n_train=5, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_custom",
+                n_train=5,
+                seed=42,
+                link_mode="copy",
             )
         assert "split_policy" in m
         assert m["split_policy"] == "custom_holdout"
@@ -494,21 +584,27 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         for name in m["files"]["test_ok"]:
-            assert name.startswith("test_"), (
-                f"test_ok contains non-test_ file: {name}"
-            )
+            assert name.startswith("test_"), f"test_ok contains non-test_ file: {name}"
 
     def test_test_ok_contains_no_train_prefix_files(self, mvtec_dataset):
         """test_ok must NOT contain any train_*.png files."""
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         train_prefix_in_test = [
             n for n in m["files"]["test_ok"] if n.startswith("train_")
@@ -522,8 +618,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         for name in m["files"]["train_ok"]:
             assert name.startswith("train_"), (
@@ -535,12 +635,14 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
-        test_prefix_in_val = [
-            n for n in m["files"]["val_ok"] if n.startswith("test_")
-        ]
+        test_prefix_in_val = [n for n in m["files"]["val_ok"] if n.startswith("test_")]
         assert test_prefix_in_val == [], (
             f"test_ files leaked into val_ok: {test_prefix_in_val}"
         )
@@ -550,21 +652,27 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         for name in m["files"]["val_ok"]:
-            assert name.startswith("train_"), (
-                f"val_ok contains non-train_ file: {name}"
-            )
+            assert name.startswith("train_"), f"val_ok contains non-train_ file: {name}"
 
     def test_test_ok_count_matches_registry(self, mvtec_dataset):
         """test_ok count must equal cfg.official_test_ok."""
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["test_ok"] == MOCK_MVTEC_SMALL_CONFIG.official_test_ok
 
@@ -573,8 +681,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=30, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=30,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["train_ok"] == 30
 
@@ -583,8 +695,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         train = set(m["files"]["train_ok"])
         val = set(m["files"]["val_ok"])
@@ -598,8 +714,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=40, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=40,
+                seed=42,
+                link_mode="copy",
             )
         train_names = set(m["files"]["train_ok"])
         val_names = set(m["files"]["val_ok"])
@@ -617,8 +737,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         expected = {f"test_{i:03d}.png" for i in range(10)}
         assert set(m["files"]["test_ok"]) == expected
@@ -630,8 +754,12 @@ class TestMVTecPrefixDetection:
         for seed in [42, 1337, 2026, 99999]:
             with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
                 m = create_split(
-                    str(ds), str(splits_root), "test_mvtec_small",
-                    n_train=20, seed=seed, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_mvtec_small",
+                    n_train=20,
+                    seed=seed,
+                    link_mode="copy",
                 )
             test_sets.append(set(m["files"]["test_ok"]))
         assert all(s == test_sets[0] for s in test_sets), (
@@ -643,16 +771,18 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["test_nok"] == 15
 
     # ── Regression: old positional bug ───────────────────────────────
 
-    def test_regression_old_positional_slicing_would_corrupt_split(
-        self, mvtec_dataset
-    ):
+    def test_regression_old_positional_slicing_would_corrupt_split(self, mvtec_dataset):
         """
         Regression guard: demonstrate that alphabetical positional slicing
         would have placed test_* images in the train pool.
@@ -667,8 +797,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=40, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=40,
+                seed=42,
+                link_mode="copy",
             )
 
         # Under old code, ok_images[:50] would include test_000..test_009
@@ -696,8 +830,12 @@ class TestMVTecPrefixDetection:
         ds, splits_root = mvtec_dataset
         with _patch_registry(MOCK_MVTEC_SMALL_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_mvtec_small",
-                n_train=20, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_mvtec_small",
+                n_train=20,
+                seed=42,
+                link_mode="copy",
             )
         train_in_test = [n for n in m["files"]["test_ok"] if n.startswith("train_")]
         assert train_in_test == [], (
@@ -719,50 +857,60 @@ class TestWoodRegression:
         ds, splits_root = wood_scale_dataset
         with _patch_registry(MOCK_WOOD_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_wood_mvtec",
-                n_train=197, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_wood_mvtec",
+                n_train=197,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["test_ok"] == 19
         for name in m["files"]["test_ok"]:
-            assert name.startswith("test_"), (
-                f"Non-test_ file in test_ok: {name}"
-            )
+            assert name.startswith("test_"), f"Non-test_ file in test_ok: {name}"
 
     def test_wood_train_ok_is_197_official_train_images(self, wood_scale_dataset):
         """train_ok must be 197 of the 247 train_*.png files."""
         ds, splits_root = wood_scale_dataset
         with _patch_registry(MOCK_WOOD_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_wood_mvtec",
-                n_train=197, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_wood_mvtec",
+                n_train=197,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["train_ok"] == 197
         for name in m["files"]["train_ok"]:
-            assert name.startswith("train_"), (
-                f"Non-train_ file in train_ok: {name}"
-            )
+            assert name.startswith("train_"), f"Non-train_ file in train_ok: {name}"
 
     def test_wood_val_ok_is_50_official_train_images(self, wood_scale_dataset):
         """val_ok must be exactly 50 of the 247 train_*.png files."""
         ds, splits_root = wood_scale_dataset
         with _patch_registry(MOCK_WOOD_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_wood_mvtec",
-                n_train=197, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_wood_mvtec",
+                n_train=197,
+                seed=42,
+                link_mode="copy",
             )
         assert m["counts"]["val_ok"] == 50
         for name in m["files"]["val_ok"]:
-            assert name.startswith("train_"), (
-                f"test_ file leaked into val_ok: {name}"
-            )
+            assert name.startswith("train_"), f"test_ file leaked into val_ok: {name}"
 
     def test_wood_no_test_images_in_train_or_val(self, wood_scale_dataset):
         """No official test image (test_*.png) may appear in train_ok or val_ok."""
         ds, splits_root = wood_scale_dataset
         with _patch_registry(MOCK_WOOD_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_wood_mvtec",
-                n_train=197, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_wood_mvtec",
+                n_train=197,
+                seed=42,
+                link_mode="copy",
             )
         test_in_train = [n for n in m["files"]["train_ok"] if n.startswith("test_")]
         test_in_val = [n for n in m["files"]["val_ok"] if n.startswith("test_")]
@@ -774,8 +922,12 @@ class TestWoodRegression:
         ds, splits_root = wood_scale_dataset
         with _patch_registry(MOCK_WOOD_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_wood_mvtec",
-                n_train=197, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_wood_mvtec",
+                n_train=197,
+                seed=42,
+                link_mode="copy",
             )
         used = set(m["files"]["train_ok"]) | set(m["files"]["val_ok"])
         expected = {f"train_{i:03d}.png" for i in range(247)}
@@ -788,8 +940,12 @@ class TestWoodRegression:
         ds, splits_root = wood_scale_dataset
         with _patch_registry(MOCK_WOOD_CONFIG):
             m = create_split(
-                str(ds), str(splits_root), "test_wood_mvtec",
-                n_train=197, seed=42, link_mode="copy",
+                str(ds),
+                str(splits_root),
+                "test_wood_mvtec",
+                n_train=197,
+                seed=42,
+                link_mode="copy",
             )
         train = set(m["files"]["train_ok"])
         val = set(m["files"]["val_ok"])
@@ -805,8 +961,12 @@ class TestWoodRegression:
         for seed in [42, 1337, 2026]:
             with _patch_registry(MOCK_WOOD_CONFIG):
                 m = create_split(
-                    str(ds), str(splits_root), "test_wood_mvtec",
-                    n_train=197, seed=seed, link_mode="copy",
+                    str(ds),
+                    str(splits_root),
+                    "test_wood_mvtec",
+                    n_train=197,
+                    seed=seed,
+                    link_mode="copy",
                 )
             test_sets.append(frozenset(m["files"]["test_ok"]))
         assert len(set(test_sets)) == 1, (

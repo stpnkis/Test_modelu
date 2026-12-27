@@ -16,7 +16,9 @@ def _board(shift=(0, 0), size=(320, 240)):
     for _ in range(25):
         x, y = rng.integers(60, size[0] - 80), rng.integers(50, size[1] - 70)
         value = rng.integers(80, 255)
-        pixels[y + shift[1] : y + shift[1] + 14, x + shift[0] : x + shift[0] + 18] = value
+        pixels[y + shift[1] : y + shift[1] + 14, x + shift[0] : x + shift[0] + 18] = (
+            value
+        )
     return pixels
 
 

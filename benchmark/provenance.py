@@ -52,7 +52,9 @@ def code_files(repo_root: Path, model_name: str) -> List[Path]:
     for directory in (repo_root / "benchmark", repo_root / "shared", model_dir):
         for path in directory.rglob("*"):
             relative = path.relative_to(directory)
-            hidden = any(p.startswith(".") or p == "__pycache__" for p in relative.parts)
+            hidden = any(
+                p.startswith(".") or p == "__pycache__" for p in relative.parts
+            )
             if path.is_file() and not hidden and path.suffix not in (".md", ".pyc"):
                 files.append(path)
     return sorted(files)

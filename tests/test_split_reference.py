@@ -27,6 +27,7 @@ REFERENCE_SHA256 = {
 }
 SEEDS = (42, 1337, 2026)
 
+
 def _prefixed(cfg) -> list[str]:
     train = [f"ok/train_{i:03d}.png" for i in range(cfg.official_train_ok)]
     return train + [f"ok/test_{i:03d}.png" for i in range(cfg.official_test_ok)]
@@ -38,7 +39,9 @@ def _mvtec_ad2(cfg) -> list[str]:
         "validation": cfg.val_ok_count,
         "test_public": cfg.official_test_ok,
     }
-    return [f"{d}/good/{i:03d}_regular.png" for d, n in counts.items() for i in range(n)]
+    return [
+        f"{d}/good/{i:03d}_regular.png" for d, n in counts.items() for i in range(n)
+    ]
 
 
 # File names follow the real datasets, because the sort order and the
@@ -62,8 +65,13 @@ def _nok_names(cfg) -> tuple[list[str], list[str]]:
         ]
         return nok, masks
     # Mixed-case extensions check the normalisation of link names.
-    nok = [f"nok/defect_{i}{'.PNG' if i % 7 == 0 else '.png'}" for i in range(cfg.total_nok)]
-    masks = [f"masks/defect_{i}.png" for i in range(cfg.total_nok)] if cfg.has_masks else []
+    nok = [
+        f"nok/defect_{i}{'.PNG' if i % 7 == 0 else '.png'}"
+        for i in range(cfg.total_nok)
+    ]
+    masks = (
+        [f"masks/defect_{i}.png" for i in range(cfg.total_nok)] if cfg.has_masks else []
+    )
     return nok, masks
 
 
@@ -75,7 +83,9 @@ def reference():
     loaded = {}
     try:
         for short, full in zip(REFERENCE_SHA256, names):
-            spec = importlib.util.spec_from_file_location(full, REFERENCE_DIR / f"{short}.py")
+            spec = importlib.util.spec_from_file_location(
+                full, REFERENCE_DIR / f"{short}.py"
+            )
             module = importlib.util.module_from_spec(spec)
             sys.modules[full] = module
             spec.loader.exec_module(module)
@@ -164,7 +174,9 @@ def test_only_pcb1_has_a_new_policy_label(reference):
     assert list(old) == list(DATASET_CONFIGS)
     for dataset_id, cfg in DATASET_CONFIGS.items():
         changed = {
-            name for name in vars(cfg) if getattr(cfg, name) != getattr(old[dataset_id], name)
+            name
+            for name in vars(cfg)
+            if getattr(cfg, name) != getattr(old[dataset_id], name)
         }
         assert changed == ({"split_policy"} if dataset_id == "pcb1" else set())
     assert DATASET_CONFIGS["pcb1"].split_policy == "positional_holdout"

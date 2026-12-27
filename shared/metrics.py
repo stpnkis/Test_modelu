@@ -156,7 +156,7 @@ def compute_aupro(
         return {
             "aupro": "N/A",
             "aupro_reason": (
-                f"Mismatch: {len(anomaly_maps)} anomaly maps vs " f"{len(masks)} masks."
+                f"Mismatch: {len(anomaly_maps)} anomaly maps vs {len(masks)} masks."
             ),
         }
 

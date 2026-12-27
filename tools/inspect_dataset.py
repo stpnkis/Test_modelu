@@ -27,9 +27,9 @@ from PIL import Image
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from shared.dataset_registry import get_dataset_config  # noqa: E402
-from shared.dataset_schema import IMAGE_EXTENSIONS  # noqa: E402
-from shared.fingerprint import DATASET_SUBDIRS  # noqa: E402
+from shared.dataset_registry import get_dataset_config
+from shared.dataset_schema import IMAGE_EXTENSIONS
+from shared.fingerprint import DATASET_SUBDIRS
 
 WORK_SIZE = 256  # images are compared at this width and height
 N_REFERENCES = 5

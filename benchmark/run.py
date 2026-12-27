@@ -34,22 +34,22 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from benchmark.gpu_guard import GpuBusyError, GpuQueryError  # noqa: E402
-from benchmark.orchestrator import (  # noqa: E402
+from benchmark.gpu_guard import GpuBusyError, GpuQueryError
+from benchmark.orchestrator import (
     RunConflictError,
     Settings,
     aggregate,
     check_dataset_location,
     run_benchmark,
 )
-from benchmark.provenance import ProvenanceError  # noqa: E402
-from shared.aggregate import format_latex_row  # noqa: E402
-from shared.dataset_registry import DATASET_CONFIGS, get_dataset_config  # noqa: E402
-from shared.dataset_schema import (  # noqa: E402
+from benchmark.provenance import ProvenanceError
+from shared.aggregate import format_latex_row
+from shared.dataset_registry import DATASET_CONFIGS, get_dataset_config
+from shared.dataset_schema import (
     DatasetValidationError,
     validate_dataset,
 )
-from shared.split_manager import SplitExistsError  # noqa: E402
+from shared.split_manager import SplitExistsError
 
 DEFAULT_CONFIG = REPO_ROOT / "benchmark" / "config.yaml"
 

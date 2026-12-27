@@ -56,6 +56,7 @@ def validate_dataset(dataset_dir: str | Path, dataset_id: str | None = None) -> 
     if dataset_id:
         try:
             from shared.dataset_registry import get_dataset_config
+
             cfg = get_dataset_config(dataset_id)
             split_policy = cfg.split_policy
             if cfg.data_subdir:
@@ -74,9 +75,7 @@ def _validate_fixed_official(root: Path) -> dict:
     errors: List[str] = []
 
     if not root.is_dir():
-        raise DatasetValidationError(
-            f"Dataset directory does not exist: {root}"
-        )
+        raise DatasetValidationError(f"Dataset directory does not exist: {root}")
 
     train_dir = root / "train" / "good"
     val_dir = root / "validation" / "good"

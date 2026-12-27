@@ -161,15 +161,36 @@ def create_split(
 
     if cfg.split_policy in ("official_test", "positional_holdout"):
         return _create_split_official_test(
-            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg, overwrite
+            dataset_dir,
+            splits_root,
+            dataset_id,
+            n_train,
+            seed,
+            link_mode,
+            cfg,
+            overwrite,
         )
     elif cfg.split_policy == "custom_holdout":
         return _create_split_custom_holdout(
-            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg, overwrite
+            dataset_dir,
+            splits_root,
+            dataset_id,
+            n_train,
+            seed,
+            link_mode,
+            cfg,
+            overwrite,
         )
     elif cfg.split_policy == "fixed_official":
         return _create_split_fixed_official(
-            dataset_dir, splits_root, dataset_id, n_train, seed, link_mode, cfg, overwrite
+            dataset_dir,
+            splits_root,
+            dataset_id,
+            n_train,
+            seed,
+            link_mode,
+            cfg,
+            overwrite,
         )
     else:
         raise ValueError(f"Unknown split policy: {cfg.split_policy}")
@@ -222,9 +243,7 @@ def _create_split_official_test(
     # two groups. Datasets without prefixes use the last images as the test set.
     test_prefix_ok = [f for f in ok_images if f.name.startswith("test_")]
     train_prefix_ok = [f for f in ok_images if f.name.startswith("train_")]
-    all_covered_by_prefix = (
-        len(test_prefix_ok) + len(train_prefix_ok) == total_ok
-    )
+    all_covered_by_prefix = len(test_prefix_ok) + len(train_prefix_ok) == total_ok
 
     if all_covered_by_prefix and test_prefix_ok and train_prefix_ok:
         official_test_ok = test_prefix_ok
@@ -501,18 +520,24 @@ def _create_split_fixed_official(
 
     logger.info(
         "Fixed official split [%s]: train=%d/%d  val=%d  test_ok=%d  test_nok=%d",
-        dataset_id, len(train_ok), len(train_all),
-        len(val_ok), len(test_ok), len(nok_images),
+        dataset_id,
+        len(train_ok),
+        len(train_all),
+        len(val_ok),
+        len(test_ok),
+        len(nok_images),
     )
 
     # ── Masks: MVTec AD 2 stores them with _mask suffix ──────────────
     masks_dir = dataset_dir / "test_public" / "ground_truth" / "bad"
     mask_stem_transform = None
     if masks_dir.is_dir():
+
         def _strip_mask_suffix(stem: str) -> str:
             if stem.endswith("_mask"):
                 return stem[:-5]
             return stem
+
         mask_stem_transform = _strip_mask_suffix
 
     return _write_split(

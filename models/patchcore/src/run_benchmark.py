@@ -16,6 +16,7 @@ CRITICAL DESIGN DECISIONS:
    of the threshold, no library side effects.
 3. Shared transforms are used everywhere to prevent double preprocessing.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -106,7 +107,7 @@ def _score_dataset(
         dataset,
         batch_size=batch_size,
         shuffle=False,
-        num_workers=0,        # safest in Docker; avoids worker spawn issues
+        num_workers=0,  # safest in Docker; avoids worker spawn issues
         pin_memory=False,
     )
     all_scores: list[float] = []
@@ -181,8 +182,12 @@ def main() -> None:
     test_nok_dir = split_dir / "test" / "nok"
 
     # ── Verify split directories ─────────────────────────────────────
-    for name, d in [("train/ok", train_ok_dir), ("val/ok", val_ok_dir),
-                    ("test/ok", test_ok_dir), ("test/nok", test_nok_dir)]:
+    for name, d in [
+        ("train/ok", train_ok_dir),
+        ("val/ok", val_ok_dir),
+        ("test/ok", test_ok_dir),
+        ("test/nok", test_nok_dir),
+    ]:
         assert d.is_dir(), f"Split directory missing: {d}"
 
     # ── Build shared transforms ──────────────────────────────────────
@@ -211,22 +216,26 @@ def main() -> None:
     if n_train_ok_actual != mc["train_ok"]:
         logger.warning(
             "train_ok count mismatch: filesystem=%d  manifest=%d",
-            n_train_ok_actual, mc["train_ok"],
+            n_train_ok_actual,
+            mc["train_ok"],
         )
     if n_val_ok_actual != mc["val_ok"]:
         logger.warning(
             "val_ok count mismatch: filesystem=%d  manifest=%d",
-            n_val_ok_actual, mc["val_ok"],
+            n_val_ok_actual,
+            mc["val_ok"],
         )
     if n_test_ok_actual != mc["test_ok"]:
         logger.warning(
             "test_ok count mismatch: filesystem=%d  manifest=%d",
-            n_test_ok_actual, mc["test_ok"],
+            n_test_ok_actual,
+            mc["test_ok"],
         )
     if n_test_nok_actual != mc["test_nok"]:
         logger.warning(
             "test_nok count mismatch: filesystem=%d  manifest=%d",
-            n_test_nok_actual, mc["test_nok"],
+            n_test_nok_actual,
+            mc["test_nok"],
         )
 
     # ══════════════════════════════════════════════════════════════════
@@ -285,7 +294,10 @@ def main() -> None:
     )
     logger.info(
         "PatchCore config: backbone=%s layers=%s coreset=%.3f neighbors=%d",
-        args.backbone, args.layers, args.coreset_sampling_ratio, args.num_neighbors,
+        args.backbone,
+        args.layers,
+        args.coreset_sampling_ratio,
+        args.num_neighbors,
     )
 
     engine = Engine(
@@ -319,13 +331,16 @@ def main() -> None:
     )
 
     val_scores, val_labels, val_paths = _score_dataset(
-        patchcore_torch, val_dataset, device, batch_size=32,
+        patchcore_torch,
+        val_dataset,
+        device,
+        batch_size=32,
     )
 
     # Sanity: all val labels must be 0 (normal)
-    assert all(
-        lbl == 0 for lbl in val_labels
-    ), "BUG: val/ok dataset contains non-normal labels — threshold would be contaminated."
+    assert all(lbl == 0 for lbl in val_labels), (
+        "BUG: val/ok dataset contains non-normal labels — threshold would be contaminated."
+    )
     logger.info(
         "Val scores: n=%d  min=%.6f  max=%.6f  mean=%.6f",
         len(val_scores),
@@ -359,7 +374,10 @@ def main() -> None:
     )
 
     all_scores, all_labels, all_paths = _score_dataset(
-        patchcore_torch, test_dataset, device, batch_size=32,
+        patchcore_torch,
+        test_dataset,
+        device,
+        batch_size=32,
     )
 
     logger.info(

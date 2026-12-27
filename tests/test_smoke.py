@@ -8,21 +8,18 @@ verifies the entire chain works end-to-end.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 from PIL import Image
 
-from shared.dataset_schema import validate_dataset
-from shared.split_manager import create_split, load_split_manifest
-from shared.preprocessing import build_transforms, get_image_size
-from shared.thresholding import compute_threshold
-from shared.metrics import compute_image_metrics
 from shared.dataset_registry import DatasetConfig, get_dataset_config
-
+from shared.dataset_schema import validate_dataset
+from shared.metrics import compute_image_metrics
+from shared.preprocessing import build_transforms, get_image_size
+from shared.split_manager import create_split, load_split_manifest
+from shared.thresholding import compute_threshold
 
 # Mock config for the synthetic dataset: custom_holdout with 300 ok, 10 nok
 _SYNTH_CONFIG = DatasetConfig(
@@ -210,4 +207,6 @@ class TestFullPipeline:
                 3,
                 expected_size,
                 expected_size,
-            ), f"Mode '{mode}' produced {t.shape}, expected (3, {expected_size}, {expected_size})"
+            ), (
+                f"Mode '{mode}' produced {t.shape}, expected (3, {expected_size}, {expected_size})"
+            )

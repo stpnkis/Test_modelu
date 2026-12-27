@@ -5,6 +5,7 @@ SimpleNet — Benchmark adapter.
 Unified entry point invoked by the orchestrator inside the Docker container.
 Uses shared module for preprocessing, thresholding, metrics, and profiling.
 """
+
 from __future__ import annotations
 
 import argparse

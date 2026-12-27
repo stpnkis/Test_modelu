@@ -16,36 +16,30 @@ Covers:
 
 from __future__ import annotations
 
-import ast
 import csv
 import json
-import os
-import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+from shared.aggregate import aggregate_seeds, format_latex_row
+from shared.dataset_registry import DatasetConfig, get_dataset_config
+from shared.metrics import compute_image_metrics
 from shared.results_io import (
-    get_results_dir,
-    save_results,
-    load_results,
-    save_predictions_csv,
     _get_environment_info,
     _get_git_sha,
+    save_predictions_csv,
+    save_results,
 )
 from shared.runtime_profiler import (
-    profile_model,
     measure_latency,
-    RuntimeResult,
+    profile_model,
 )
-from shared.split_manager import create_split, load_split_manifest
-from shared.thresholding import compute_threshold
-from shared.metrics import compute_image_metrics
-from shared.aggregate import aggregate_seeds, format_latex_row, save_summary
 from shared.seed_utils import set_seed
-from shared.dataset_registry import DatasetConfig, get_dataset_config
+from shared.split_manager import create_split
+from shared.thresholding import compute_threshold
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -337,9 +331,9 @@ class TestNoTestLeakage:
         for node in _ast.walk(tree):
             if isinstance(node, _ast.ImportFrom):
                 for alias in node.names:
-                    assert (
-                        alias.name != "roc_curve"
-                    ), "shared/thresholding.py imports roc_curve"
+                    assert alias.name != "roc_curve", (
+                        "shared/thresholding.py imports roc_curve"
+                    )
             if isinstance(node, (_ast.Call,)):
                 func = node.func
                 name = getattr(func, "id", None) or getattr(func, "attr", None)
@@ -347,16 +341,16 @@ class TestNoTestLeakage:
         # Also verify no function/variable named 'youden' in code (AST check)
         for node in _ast.walk(tree):
             if isinstance(node, _ast.FunctionDef):
-                assert (
-                    "youden" not in node.name.lower()
-                ), "shared/thresholding.py defines a youden function"
+                assert "youden" not in node.name.lower(), (
+                    "shared/thresholding.py defines a youden function"
+                )
             if isinstance(node, (_ast.Call,)):
                 func = node.func
                 name = getattr(func, "id", None) or getattr(func, "attr", None)
                 if name:
-                    assert (
-                        "youden" not in name.lower()
-                    ), "shared/thresholding.py calls a youden function"
+                    assert "youden" not in name.lower(), (
+                        "shared/thresholding.py calls a youden function"
+                    )
 
     def test_shared_metrics_threshold_is_parameter(self):
         """compute_image_metrics must receive threshold as a parameter, not compute it."""
@@ -377,8 +371,6 @@ class TestConfigCompliance:
         try:
             import yaml
         except ModuleNotFoundError:
-            import json, re
-
             # Minimal YAML-subset parser: fall back to line-level parsing
             config_path = REPO_ROOT / "benchmark" / "config.yaml"
             text = config_path.read_text()
@@ -748,6 +740,6 @@ class TestHardeningGuards:
     def test_preprocessing_uses_build_transforms(self, rel_path):
         """All run_benchmark.py files must use shared build_transforms."""
         source = (REPO_ROOT / rel_path).read_text()
-        assert (
-            "build_transforms" in source
-        ), f"{rel_path} does not use build_transforms from shared.preprocessing"
+        assert "build_transforms" in source, (
+            f"{rel_path} does not use build_transforms from shared.preprocessing"
+        )

@@ -14,9 +14,8 @@ Covers:
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
-from shared.metrics import compute_image_metrics, compute_aupro
+from shared.metrics import compute_aupro, compute_image_metrics
 
 
 class TestImageMetrics:

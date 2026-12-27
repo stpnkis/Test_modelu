@@ -54,7 +54,7 @@ def compute_threshold(
     if strategy == "quantile":
         threshold = float(np.quantile(scores, quantile_p))
         logger.info(
-            "Threshold (quantile p=%.3f): %.6f  " "[val_ok n=%d, min=%.4f, max=%.4f]",
+            "Threshold (quantile p=%.3f): %.6f  [val_ok n=%d, min=%.4f, max=%.4f]",
             quantile_p,
             threshold,
             len(scores),
@@ -73,7 +73,7 @@ def compute_threshold(
         sigma = float(scores.std(ddof=1)) if len(scores) > 1 else 0.0
         threshold = mu + k_sigma * sigma
         logger.info(
-            "Threshold (k_sigma, k=%.1f): %.6f  " "[mean=%.4f, std=%.4f, val_ok n=%d]",
+            "Threshold (k_sigma, k=%.1f): %.6f  [mean=%.4f, std=%.4f, val_ok n=%d]",
             k_sigma,
             threshold,
             mu,

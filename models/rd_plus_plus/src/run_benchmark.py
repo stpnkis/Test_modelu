@@ -5,6 +5,7 @@ RD++ — Benchmark adapter.
 Unified entry point invoked by the orchestrator inside the Docker container.
 Uses shared module for preprocessing, thresholding, metrics, and profiling.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -210,12 +211,14 @@ def main() -> None:
     val_scores, val_labels, _ = _score_images(
         encoder, bn, decoder, proj_layer, val_loader, device, image_size
     )
-    assert all(
-        lbl == 0 for lbl in val_labels
-    ), "BUG: val/ok dataset contains non-normal labels — threshold would be contaminated."
+    assert all(lbl == 0 for lbl in val_labels), (
+        "BUG: val/ok dataset contains non-normal labels — threshold would be contaminated."
+    )
     logger.info(
         "Val scores: n=%d  min=%.6f  max=%.6f  mean=%.6f",
-        len(val_scores), min(val_scores), max(val_scores),
+        len(val_scores),
+        min(val_scores),
+        max(val_scores),
         sum(val_scores) / len(val_scores),
     )
 

@@ -101,12 +101,13 @@ class DINOv2FeatureExtractor(torch.nn.Module):
     (``~/.cache/torch/hub``).
     """
 
-    def __init__(self, backbone: str = DEFAULT_BACKBONE, layers: list | None = None) -> None:
+    def __init__(
+        self, backbone: str = DEFAULT_BACKBONE, layers: list | None = None
+    ) -> None:
         super().__init__()
         if backbone not in BACKBONE_CONFIG:
             raise ValueError(
-                f"Unknown backbone '{backbone}'.  "
-                f"Supported: {sorted(BACKBONE_CONFIG)}"
+                f"Unknown backbone '{backbone}'.  Supported: {sorted(BACKBONE_CONFIG)}"
             )
         self.cfg = BACKBONE_CONFIG[backbone]
         self.feat_dim: int = self.cfg["feat_dim"]
@@ -116,7 +117,10 @@ class DINOv2FeatureExtractor(torch.nn.Module):
 
         logger.info(
             "Loading DINOv2 backbone: %s  (dim=%d, layers=%s, output_dim=%d)",
-            backbone, self.feat_dim, layers or "last", self.output_dim,
+            backbone,
+            self.feat_dim,
+            layers or "last",
+            self.output_dim,
         )
         self.model = torch.hub.load(
             "facebookresearch/dinov2",
@@ -144,7 +148,9 @@ class DINOv2FeatureExtractor(torch.nn.Module):
 
         if self.layers:
             outputs = self.model.get_intermediate_layers(
-                x, n=self.layers, norm=True,
+                x,
+                n=self.layers,
+                norm=True,
             )
             concat = torch.cat(outputs, dim=-1)  # [B, N, D*len(layers)]
             return concat.reshape(B, h, w, self.output_dim)
@@ -169,6 +175,7 @@ def _make_transform(image_size: int) -> transforms.Compose:
     """Build transform — delegates to shared pipeline when size matches."""
     try:
         from shared.preprocessing import build_transforms, PREPROCESSING_MODES
+
         for mode, cfg in PREPROCESSING_MODES.items():
             if cfg["image_size"] == image_size:
                 return build_transforms(mode)

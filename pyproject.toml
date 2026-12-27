@@ -21,3 +21,20 @@ test = ["pytest>=7.0"]
 # models/*/tests/ directories that share the same filenames.
 addopts = "--import-mode=importlib"
 testpaths = ["tests", "models"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+# Archived files and the frozen copies of the original modules stay unchanged.
+extend-exclude = ["archive", "tests/reference"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+# Unused imports and names in the computation code are kept: removing them would
+# change its syntax tree, which has to match the original (tools/ast_check.py).
+[tool.ruff.lint.per-file-ignores]
+"shared/*" = ["E501", "F401", "F841", "I001"]
+"models/*" = ["E402", "E501", "F401", "F841", "I001"]
+"benchmark/run.py" = ["E402"]
+"tools/*" = ["E402"]
+"tests/*" = ["E402", "E501"]

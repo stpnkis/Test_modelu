@@ -12,26 +12,20 @@ Covers:
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import numpy as np
 import pytest
+import torch
+import torchvision.transforms as T
 
-from shared.results_io import get_results_dir, save_results, load_results
+from shared.dataset_registry import DatasetConfig, get_dataset_config
+from shared.metrics import compute_aupro
 from shared.preprocessing import (
     build_transforms,
     validate_transform_pipeline,
-    log_transform_pipeline,
 )
-from shared.split_manager import create_split, validate_split_invariance
-from shared.metrics import compute_aupro
+from shared.results_io import get_results_dir, load_results, save_results
 from shared.runtime_profiler import profile_model
-from shared.dataset_registry import DatasetConfig, get_dataset_config
-
-import torchvision.transforms as T
-import torch
-
+from shared.split_manager import create_split, validate_split_invariance
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 

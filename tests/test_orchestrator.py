@@ -99,7 +99,9 @@ def env(tmp_path, monkeypatch):
         root = repo
         run_dir = repo / "experiments_v2" / RUN
         smi = smi_output
-        set_mode = staticmethod(lambda mode: monkeypatch.setenv("FAKE_DOCKER_MODE", mode))
+        set_mode = staticmethod(
+            lambda mode: monkeypatch.setenv("FAKE_DOCKER_MODE", mode)
+        )
 
         @staticmethod
         def run(seeds=(42,), n_train=(2,), **changes):
@@ -519,5 +521,7 @@ def test_compose_mounts(model):
     mounts = service["volumes"]
     assert "../../datasets:/app/datasets:ro" in mounts
     assert [m for m in mounts if "SPLITS_ROOT" in m and m.endswith(":ro")]
-    assert not [m for m in mounts if m.startswith(("../../experiments", "../../splits"))]
+    assert not [
+        m for m in mounts if m.startswith(("../../experiments", "../../splits"))
+    ]
     assert not [m for m in mounts if ".git" in m]

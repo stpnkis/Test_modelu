@@ -98,8 +98,8 @@ DATASET_CONFIGS: Dict[str, DatasetConfig] = {
     "casting": DatasetConfig(
         dataset_id="casting",
         split_policy="custom_holdout",
-        official_train_ok=0,   # no official split
-        official_test_ok=0,    # no official split
+        official_train_ok=0,  # no official split
+        official_test_ok=0,  # no official split
         total_nok=781,
         val_ok_count=50,
         main_train_ok=365,  # 519 - 104 (test_ok) - 50 (val_ok)
@@ -111,28 +111,28 @@ DATASET_CONFIGS: Dict[str, DatasetConfig] = {
     "can": DatasetConfig(
         dataset_id="can",
         split_policy="fixed_official",
-        official_train_ok=412,   # train/good
-        official_test_ok=72,     # test_public/good
-        total_nok=90,            # test_public/bad
-        val_ok_count=46,         # validation/good
-        main_train_ok=412,       # all train/good used for training
+        official_train_ok=412,  # train/good
+        official_test_ok=72,  # test_public/good
+        total_nok=90,  # test_public/bad
+        val_ok_count=46,  # validation/good
+        main_train_ok=412,  # all train/good used for training
         few_shot_levels=[10, 25, 50, 100, 200, 412],
         source="MVTec AD 2 — Can (test_pub only)",
         has_masks=True,
-        data_subdir="can",       # datasets/can/can/
+        data_subdir="can",  # datasets/can/can/
     ),
     "vial": DatasetConfig(
         dataset_id="vial",
         split_policy="fixed_official",
-        official_train_ok=291,   # train/good
-        official_test_ok=35,     # test_public/good
-        total_nok=105,           # test_public/bad
-        val_ok_count=41,         # validation/good
-        main_train_ok=291,       # all train/good used for training
+        official_train_ok=291,  # train/good
+        official_test_ok=35,  # test_public/good
+        total_nok=105,  # test_public/bad
+        val_ok_count=41,  # validation/good
+        main_train_ok=291,  # all train/good used for training
         few_shot_levels=[10, 25, 50, 100, 200, 291],
         source="MVTec AD 2 — Vial (test_pub only)",
         has_masks=True,
-        data_subdir="vial",      # datasets/vial/vial/
+        data_subdir="vial",  # datasets/vial/vial/
     ),
 }
 

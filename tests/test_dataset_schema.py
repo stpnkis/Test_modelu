@@ -13,8 +13,6 @@ Covers:
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from shared.dataset_schema import DatasetValidationError, validate_dataset

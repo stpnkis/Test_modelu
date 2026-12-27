@@ -17,18 +17,16 @@ These tests ensure the fix remains in place.
 
 from __future__ import annotations
 
-import ast
 import re
-import textwrap
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from shared.dataset_registry import DatasetConfig, get_dataset_config
+from shared.metrics import compute_image_metrics
 from shared.split_manager import create_split
 from shared.thresholding import compute_threshold
-from shared.metrics import compute_image_metrics
-from shared.dataset_registry import DatasetConfig, get_dataset_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PATCHCORE_SRC = REPO_ROOT / "models" / "patchcore" / "src" / "run_benchmark.py"
@@ -97,7 +95,7 @@ class TestPatchcoreAdapterStructure:
         """
         source = self._source()
         # Count occurrences of engine.predict — should be zero
-        predict_calls = re.findall(r'engine\.predict\s*\(', source)
+        predict_calls = re.findall(r"engine\.predict\s*\(", source)
         assert len(predict_calls) == 0, (
             f"run_benchmark.py still uses engine.predict() ({len(predict_calls)} call(s)). "
             "This bypasses the protocol fix. Use _score_dataset() instead."
@@ -108,12 +106,20 @@ class TestPatchcoreAdapterStructure:
         source = self._source()
         assert "_score_dataset" in source
         # Check it's called with val_dataset
-        assert re.search(r'_score_dataset\s*\(\s*\n?\s*patchcore_torch.*val_dataset', source, re.DOTALL)
+        assert re.search(
+            r"_score_dataset\s*\(\s*\n?\s*patchcore_torch.*val_dataset",
+            source,
+            re.DOTALL,
+        )
 
     def test_uses_score_dataset_for_test(self):
         """Test scoring must use _score_dataset (direct model inference)."""
         source = self._source()
-        assert re.search(r'_score_dataset\s*\(\s*\n?\s*patchcore_torch.*test_dataset', source, re.DOTALL)
+        assert re.search(
+            r"_score_dataset\s*\(\s*\n?\s*patchcore_torch.*test_dataset",
+            source,
+            re.DOTALL,
+        )
 
     def test_val_split_mode_is_safe(self):
         """val_split_mode must be 'same_as_test' or 'none' — never 'from_test'."""
@@ -121,7 +127,10 @@ class TestPatchcoreAdapterStructure:
         # Must explicitly set val_split_mode
         assert "val_split_mode" in source
         # Must NOT use from_test
-        if 'val_split_mode="from_test"' in source or "val_split_mode='from_test'" in source:
+        if (
+            'val_split_mode="from_test"' in source
+            or "val_split_mode='from_test'" in source
+        ):
             pytest.fail(
                 "val_split_mode='from_test' causes anomalib to randomly split "
                 "test set into val+test, destroying protocol guarantees."
@@ -313,10 +322,12 @@ class TestMetricsWithCorrectThreshold:
         """With threshold=1.0, recall should be very low for typical scores."""
         rng = np.random.RandomState(42)
         labels = np.array([0] * 200 + [1] * 60)
-        scores = np.concatenate([
-            rng.normal(0.3, 0.05, size=200),
-            rng.normal(0.8, 0.1, size=60),
-        ])
+        scores = np.concatenate(
+            [
+                rng.normal(0.3, 0.05, size=200),
+                rng.normal(0.8, 0.1, size=60),
+            ]
+        )
         m = compute_image_metrics(labels, scores, threshold=1.0)
         assert m["recall"] < 0.5, "threshold=1.0 should give low recall"
 
@@ -330,8 +341,10 @@ class TestAnomalibDefaultDanger:
     def test_from_test_is_the_dangerous_default(self):
         """Verify that anomalib Folder defaults to val_split_mode=FROM_TEST."""
         import inspect
+
         try:
             from anomalib.data import Folder
+
             sig = inspect.signature(Folder.__init__)
             default = sig.parameters["val_split_mode"].default
             assert "from_test" in str(default).lower(), (

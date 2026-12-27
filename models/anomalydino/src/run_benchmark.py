@@ -8,6 +8,7 @@ Unified entry point invoked by the orchestrator inside the Docker container.
         --dataset-id casting --seed 42 --n-train 100 \\
         --preprocessing-mode baseline
 """
+
 from __future__ import annotations
 
 import argparse
@@ -93,15 +94,20 @@ def main() -> None:
         "--backbone", default="dinov2_vits14", choices=sorted(BACKBONE_CONFIG)
     )
     parser.add_argument(
-        "--layers", default="8,9,10,11",
+        "--layers",
+        default="8,9,10,11",
         help="Comma-separated ViT block indices for multi-scale (e.g. 8,9,10,11)",
     )
     parser.add_argument(
-        "--aggregation", default="topk_mean", choices=["max", "topk_mean"],
+        "--aggregation",
+        default="topk_mean",
+        choices=["max", "topk_mean"],
         help="Image-level score aggregation method",
     )
     parser.add_argument(
-        "--topk-ratio", type=float, default=0.01,
+        "--topk-ratio",
+        type=float,
+        default=0.01,
         help="Fraction of patches for topk_mean aggregation",
     )
     parser.add_argument("--splits-root", default="splits")
@@ -190,8 +196,13 @@ def main() -> None:
     val_scores = []
     for img_path in val_images:
         score = _score_single_image(
-            img_path, extractor, ref_norm, transform, device,
-            aggregation=args.aggregation, topk_ratio=args.topk_ratio,
+            img_path,
+            extractor,
+            ref_norm,
+            transform,
+            device,
+            aggregation=args.aggregation,
+            topk_ratio=args.topk_ratio,
         )
         val_scores.append(score)
 
@@ -209,8 +220,13 @@ def main() -> None:
 
     for img_path in _get_image_paths(test_ok_dir):
         score = _score_single_image(
-            img_path, extractor, ref_norm, transform, device,
-            aggregation=args.aggregation, topk_ratio=args.topk_ratio,
+            img_path,
+            extractor,
+            ref_norm,
+            transform,
+            device,
+            aggregation=args.aggregation,
+            topk_ratio=args.topk_ratio,
         )
         test_scores.append(score)
         test_labels.append(0)
@@ -218,8 +234,13 @@ def main() -> None:
 
     for img_path in _get_image_paths(test_nok_dir):
         score = _score_single_image(
-            img_path, extractor, ref_norm, transform, device,
-            aggregation=args.aggregation, topk_ratio=args.topk_ratio,
+            img_path,
+            extractor,
+            ref_norm,
+            transform,
+            device,
+            aggregation=args.aggregation,
+            topk_ratio=args.topk_ratio,
         )
         test_scores.append(score)
         test_labels.append(1)
@@ -261,8 +282,13 @@ def main() -> None:
 
     def end_to_end_fn():
         _score_single_image(
-            test_image_path, extractor, ref_norm, transform, device,
-            aggregation=args.aggregation, topk_ratio=args.topk_ratio,
+            test_image_path,
+            extractor,
+            ref_norm,
+            transform,
+            device,
+            aggregation=args.aggregation,
+            topk_ratio=args.topk_ratio,
         )
 
     runtime = profile_model(

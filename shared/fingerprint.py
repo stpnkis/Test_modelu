@@ -105,14 +105,19 @@ def dataset_fingerprint(dataset_dir: Path) -> str:
             continue
         for path in directory.iterdir():
             if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
-                entries.append([f"{subdir}/{path.name}", describe_image(path)["sha256"]])
+                entries.append(
+                    [f"{subdir}/{path.name}", describe_image(path)["sha256"]]
+                )
     return sha256_json(sorted(entries))
 
 
 def split_fingerprint(images: Dict[str, List[Dict[str, Any]]]) -> str:
     """Return one digest over the ordered images of every split subset."""
     return sha256_json(
-        {role: [[r["name"], r["sha256"]] for r in rows] for role, rows in images.items()}
+        {
+            role: [[r["name"], r["sha256"]] for r in rows]
+            for role, rows in images.items()
+        }
     )
 
 

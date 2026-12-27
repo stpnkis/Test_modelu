@@ -38,9 +38,7 @@ def _validate_seed_consistency(
     """
     # ---- Duplicate seeds in the request itself ----
     if len(expected_seeds) != len(set(expected_seeds)):
-        raise ValueError(
-            f"Duplicate seeds in expected list: {expected_seeds}"
-        )
+        raise ValueError(f"Duplicate seeds in expected list: {expected_seeds}")
 
     # ---- Exact seed-set match ----
     actual_seeds = set(per_seed_data.keys())
@@ -98,9 +96,13 @@ def _validate_seed_consistency(
 
     logger.info(
         "Consistency OK: %s/%s mode=%s n_train=%d seeds=%s",
-        dataset_id, model_name, preprocessing_mode, n_train,
+        dataset_id,
+        model_name,
+        preprocessing_mode,
+        n_train,
         sorted(expected_seeds),
     )
+
 
 # Metrics to aggregate
 AGGREGATE_KEYS = [

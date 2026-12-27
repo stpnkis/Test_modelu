@@ -5,6 +5,7 @@ Print AUROC tables of the few-shot study from the summary.json files.
     python tools/fewshot_report.py --experiments-root experiments      # reference
     python tools/fewshot_report.py --experiments-root experiments_v2 --latex
 """
+
 from __future__ import annotations
 
 import argparse
@@ -32,12 +33,21 @@ MODEL_DISPLAY = {
 TARGET_LEVELS = [10, 25, 50, 100, 200]
 
 
-def load_summary(experiments_root: Path, dataset_id: str, model: str,
-                 n_train: int, mode: str = "baseline") -> dict | None:
+def load_summary(
+    experiments_root: Path,
+    dataset_id: str,
+    model: str,
+    n_train: int,
+    mode: str = "baseline",
+) -> dict | None:
     """Load summary.json for a given (dataset, model, n_train) tuple."""
     summary_path = (
-        experiments_root / dataset_id / model
-        / f"mode={mode}" / f"n_train={n_train}" / "summary.json"
+        experiments_root
+        / dataset_id
+        / model
+        / f"mode={mode}"
+        / f"n_train={n_train}"
+        / "summary.json"
     )
     if summary_path.exists():
         with open(summary_path) as f:
@@ -45,10 +55,11 @@ def load_summary(experiments_root: Path, dataset_id: str, model: str,
     return None
 
 
-def collect_all_results(experiments_root: Path,
-                        datasets: list[str],
-                        mode: str = "baseline",
-                        ) -> dict:
+def collect_all_results(
+    experiments_root: Path,
+    datasets: list[str],
+    mode: str = "baseline",
+) -> dict:
     """Collect all few-shot results.
 
     Returns:
@@ -111,9 +122,9 @@ def compute_aggregate(results: dict) -> dict:
 def format_text_table(aggregate: dict, title: str = "Few-shot Aggregate") -> str:
     """Format a plain-text ASCII table."""
     lines = []
-    lines.append(f"\n{'='*80}")
+    lines.append(f"\n{'=' * 80}")
     lines.append(f"  {title}")
-    lines.append(f"{'='*80}")
+    lines.append(f"{'=' * 80}")
 
     header = f"{'n_train':<12}" + "".join(
         f"{MODEL_DISPLAY[m]:>16}" for m in MODEL_ORDER
@@ -229,18 +240,23 @@ def format_json_report(results: dict, aggregate: dict) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description="Few-shot report generator")
-    parser.add_argument("--experiments-root", default="experiments_v2",
-                        help="Path to experiments root")
-    parser.add_argument("--datasets", nargs="*", default=None,
-                        help="Specific datasets to include (default: all registered)")
-    parser.add_argument("--mode", default="baseline",
-                        help="Preprocessing mode")
-    parser.add_argument("--json", action="store_true",
-                        help="Output JSON report to stdout")
-    parser.add_argument("--latex", action="store_true",
-                        help="Output LaTeX table rows")
-    parser.add_argument("--save", type=str, default=None,
-                        help="Save JSON report to file")
+    parser.add_argument(
+        "--experiments-root", default="experiments_v2", help="Path to experiments root"
+    )
+    parser.add_argument(
+        "--datasets",
+        nargs="*",
+        default=None,
+        help="Specific datasets to include (default: all registered)",
+    )
+    parser.add_argument("--mode", default="baseline", help="Preprocessing mode")
+    parser.add_argument(
+        "--json", action="store_true", help="Output JSON report to stdout"
+    )
+    parser.add_argument("--latex", action="store_true", help="Output LaTeX table rows")
+    parser.add_argument(
+        "--save", type=str, default=None, help="Save JSON report to file"
+    )
     args = parser.parse_args()
 
     experiments_root = Path(args.experiments_root)
@@ -269,7 +285,9 @@ def main():
         print(format_per_dataset_table(results, ds_id))
 
     # Aggregate table
-    print(format_text_table(aggregate, "Few-shot Aggregate (mean AUROC across datasets)"))
+    print(
+        format_text_table(aggregate, "Few-shot Aggregate (mean AUROC across datasets)")
+    )
 
     # LaTeX output
     if args.latex:

@@ -1,12 +1,35 @@
 # Changes
 
-Differences between the branch `benchmark-v2` and the original version, commit
-`60789545d65cfc14fedf7bcc4e612bedb6d870ad` (branch `velke-zmeny`).
+Differences between this version and the original one, commit
+`60789545d65cfc14fedf7bcc4e612bedb6d870ad` (branch `velke-zmeny`). The replacement of
+SimpleNet is on the branch `simplenet-official`, everything else on `benchmark-v2`.
 
 **Nothing has been run on a GPU or with the real datasets yet.** What this means is
 listed under [Not verified](#not-verified).
 
 ## What changed
+
+### SimpleNet replaced
+
+- The earlier variant differed from the published method in many points. It was replaced by an
+  implementation that equals the official code in the configuration of its `run.sh`. The only
+  intended deviations are the last epoch instead of a selection with test data, and the common
+  input size. See [docs/simplenet_implementation.md](docs/simplenet_implementation.md).
+- **New SimpleNet results are not comparable with the ones in `experiments/`.** They have no
+  tolerances any more; `tools/compare_results.py` shows the differences without judging them.
+- The earlier variant is in `archive/simplenet_custom/`. `tools/ast_check.py` compares it there
+  with the original commit and lists the new files as replaced on purpose.
+- Official files in `third_party/simplenet_official/`, unmodified and only used for comparison.
+- `results.json` contains all hyperparameters, the official commit and the name of the
+  implementation. `training_log.csv` contains loss, `p_true` and `p_fake` of every epoch.
+  `aupro_reason` says that the anomaly map was not evaluated.
+- The options `--epochs` and `--backbone` of the SimpleNet script were removed, because the
+  configuration is fixed. The benchmark never used them.
+- Profiling: if a method has negative scores, the check of the loaded detector is relative to
+  the largest score, because scores of SimpleNet can be close to zero. Nothing changes for
+  methods with positive scores.
+- `tools/simplenet_check.py` compares with the original on MVTec AD and starts the 42 runs only
+  after this comparison has passed. `tools/simplenet_mutation_check.py` checks the tests.
 
 ### Protection of existing data
 
@@ -55,6 +78,8 @@ listed under [Not verified](#not-verified).
 | `tools/compare_results.py` | compares runs with the reference, tolerances per method |
 | `tools/ast_check.py` | proves that the computation code equals the original |
 | `tools/inspect_dataset.py` | dimensions, masks and alignment of a dataset |
+| `tools/simplenet_check.py` | comparison with the official SimpleNet, estimate, 42 runs |
+| `tools/simplenet_mutation_check.py` | shows that the SimpleNet tests notice typical errors |
 | `tools/fewshot_report.py` | moved from `benchmark/`; reads `experiments_v2` by default |
 
 ### Command line and configuration
@@ -85,14 +110,16 @@ listed under [Not verified](#not-verified).
 |---|---|
 | Computation code: training, architectures, preprocessing, threshold, metrics, seeds | `tools/ast_check.py`: 12 of 19 files have the same syntax tree as the original (docstrings ignored). The 26 differences in the other files are listed below. |
 | Selection and order of images | `tests/test_split_reference.py`: original and new code create the same splits for all six datasets, seeds 42, 1337 and 2026, on artificial images with the real file counts |
-| Scores, threshold and metrics of all four methods | `tests/test_adapters.py`: original and new code give byte-identical `predictions.csv` and equal metrics, on the CPU with the library versions of the containers, random weights and artificial images |
+| Scores, threshold and metrics of PatchCore, RD++ and AnomalyDINO | `tests/test_adapters.py`: original and new code give byte-identical `predictions.csv` and equal metrics, on the CPU with the library versions of the containers, random weights and artificial images |
 | Dockerfiles | same instructions, only comments differ |
 | Library versions | `models/*/requirements.txt` are unchanged |
 | Reference results | `git diff 6078954 -- experiments` is empty |
+| Code of the earlier SimpleNet | `tools/ast_check.py` compares the files in `archive/simplenet_custom/` |
 | Original tests | the original test files run unmodified against the new code: 190 passed, 1 skipped, as before |
 
 In the original test files, only imports were sorted and unused ones removed. No expectation
-was changed.
+was changed. `tests/test_adapters.py`, which was added on `benchmark-v2`, no longer compares
+SimpleNet with the original version, because the new implementation has to give other scores.
 
 ### Differences in the syntax tree
 
@@ -128,7 +155,6 @@ A difference is accepted only if it matches a reviewed entry in `tools/ast_appro
 - Comments in `models/*/requirements.txt` that mention a GTX 1080. The reference results come
   from an RTX 3090. A change of these files would make Docker install all packages again,
   with possibly newer indirect dependencies.
-- The computation of SimpleNet, including its known problems.
 
 ## Not verified
 
@@ -136,7 +162,10 @@ Can only be checked on the benchmark computer; the procedure is in
 [docs/BRNO_RUNBOOK.md](docs/BRNO_RUNBOOK.md):
 
 - Agreement with the reference results on a GPU with the real data and weights. For the
-  trained methods RD++ and SimpleNet, exact equality is not expected.
+  trained method RD++, exact equality is not expected.
+- SimpleNet on a GPU and on real data: the comparison with the original on MVTec AD, the
+  duration and the spread between runs. The image for the original code has not been built;
+  its package versions were tested without a container.
 - Latency and memory values, and loading of the saved detectors on a GPU.
 - The GPU check with real `nvidia-smi` output. The tests use simulated output.
 - The complete run with real containers. The tests replace the `docker` command.

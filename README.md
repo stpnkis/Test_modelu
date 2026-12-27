@@ -14,7 +14,7 @@ The benchmark answers two questions:
 |---|---|---|---|
 | [PatchCore](models/patchcore/README.md) | ResNet-50 | memory bank with coreset, nearest neighbours | anomalib 1.2.0 |
 | [RD++](models/rd_plus_plus/README.md) | WideResNet-50-2 | reverse distillation with projection layers | derived from the official code |
-| [SimpleNet](models/simplenet/README.md) | WideResNet-50-2 | discriminator trained on noisy features | reimplementation, see limitations |
+| [SimpleNet](models/simplenet/README.md) | WideResNet-50-2 | discriminator trained on noisy features | equivalent to the official code, last epoch |
 | [AnomalyDINO](models/anomalydino/README.md) | DINOv2 ViT-S/14 | memory bank of DINOv2 patches | reimplementation |
 
 The method is specified in [docs/benchmark_protocol.md](docs/benchmark_protocol.md),
@@ -28,7 +28,8 @@ shared/        splits, preprocessing, threshold, metrics, results, profiling
 models/        one directory per method: Dockerfile, source code, README
 tools/         comparison of results, dataset inspection, reports, code check
 tests/         test suite; tests/reference/ holds frozen original modules
-docs/          protocol and runbook
+docs/          protocol, runbook, implementation of SimpleNet
+third_party/   unmodified official SimpleNet code, used for comparison only
 experiments/   reference results of April 2026, read-only
 archive/       old logs, reports and scripts, not used by the code
 ```
@@ -166,6 +167,7 @@ experiments_v2/<dataset>/<model>/mode=<mode>/n_train=<N>/
     ├── predictions.csv   score, label and prediction of every test image
     ├── profile.json      latency and memory of the saved detector
     ├── detector.json     detector configuration and reference scores
+    ├── training_log.csv  SimpleNet only: loss, p_true and p_fake of every epoch
     └── detector.pt       tensors needed for inference (not versioned)
 ```
 
@@ -183,12 +185,17 @@ python tools/compare_results.py --dataset bottle --seed 42
 # Show that the computation code still equals the original version
 python tools/ast_check.py
 
+# Compare SimpleNet with the unmodified official code (see the runbook)
+python tools/simplenet_check.py compare
+
 # Few-shot tables of the reference results
 python tools/fewshot_report.py --experiments-root experiments
 ```
 
 The comparison lists AUROC, AU-PR, FN, FP and the threshold of every run and ends
 with exit code 1 if a value is outside the tolerance in `benchmark/config.yaml`.
+SimpleNet is shown but not judged, because its reference results come from another
+implementation.
 
 Exact equality on a GPU is not guaranteed. PatchCore and AnomalyDINO do not train a
 network and should differ only in the last digits. RD++ and SimpleNet are trained;
@@ -213,9 +220,11 @@ out with `--ignore=tests/test_adapters.py`.
 - **PCB1 is not the official VisA split.** The test images are the last 100 OK images
   by file name. By file number, only 12 of them belong to the official test set, so
   the results are not comparable with published ones.
-- **SimpleNet deviates from the published method** and fails on some datasets: its
-  reference AUROC on Casting is 0.41–0.67. It does not represent the published
-  SimpleNet and will be replaced separately.
+- **The reference results of SimpleNet do not represent the method.** They come from an
+  earlier variant that differed from the publication. The current implementation equals the
+  official code numerically, but uses the last epoch, while the original selects the best
+  one with test data ([details](docs/simplenet_implementation.md)). It has not been run on a
+  GPU yet.
 - **All methods use the same preprocessing** (224×224 centre crop), which differs from
   the settings in the original papers. The crop removes the image border, so defects
   there are not visible to any method.

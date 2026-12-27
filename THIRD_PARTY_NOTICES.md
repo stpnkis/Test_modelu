@@ -76,15 +76,29 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+### SimpleNet
+
+`models/simplenet/src/` is derived from the official implementation: the same steps and
+configuration in rewritten form. `third_party/simplenet_official/` contains unmodified files
+of commit `351a2b8d4e8cfc944dbccbf9bc6ceda930c6f26b`, which are used for comparison only.
+
+- Zhikang Liu et al.: *SimpleNet: A Simple Network for Image Anomaly Detection and
+  Localization*, CVPR 2023. <https://github.com/DonaldRR/SimpleNet>, MIT,
+  Copyright (c) 2023 DonaldRR, text in
+  [`third_party/simplenet_official/LICENSE`](third_party/simplenet_official/LICENSE)
+- According to its file headers, this code is based on PatchCore,
+  <https://github.com/amazon-science/patchcore-inspection>, Apache-2.0
+- `third_party/simplenet_official/resnet.py` follows the ResNet of torchvision, BSD 3-Clause
+  (text above)
+
 ## Reimplemented methods
 
 These files implement a published method on their own. A comparison with the official
-repositories (December 2026) found no common code lines; the repositories are listed as
-the origin of the methods.
+repository (December 2026) found no common code lines; the repository is listed as the
+origin of the method.
 
 | Files | Publication | Official code | Licence |
 |---|---|---|---|
-| `models/simplenet/src/` | Liu et al.: *SimpleNet: A Simple Network for Image Anomaly Detection and Localization*, CVPR 2023 | <https://github.com/DonaldRR/SimpleNet> | MIT |
 | `models/anomalydino/src/` | Damm et al.: *AnomalyDINO: Boosting Patch-based Few-shot Anomaly Detection with DINOv2*, WACV 2025 | <https://github.com/dammsi/AnomalyDINO> | Apache-2.0 |
 
 ## Libraries that provide a method or a part of it

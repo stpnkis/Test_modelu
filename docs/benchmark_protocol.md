@@ -115,7 +115,8 @@ runs with the same seed.
 `fit_time_s` in `results.json` is the time for the preparation of the detector. **For
 PatchCore it includes a validation pass over the test set** that anomalib performs
 after building the memory bank. It does not influence the scores, but the time is not
-the pure preparation time.
+the pure preparation time. For SimpleNet it includes loading the training images and passing
+them through the backbone in each of the 160 epochs, as in the official code.
 
 ## 6. Latency and memory
 
@@ -143,7 +144,9 @@ the GPU to the finished image score as a Python number.
 4. Store the peak memory since step 2.
 5. Score at least eight images from both ends of the test set (defect-free and
    defective), in the batch size of the original run. The profile is saved only if all
-   scores agree with the original ones to a relative difference of 1e-4.
+   scores agree with the original ones to a relative difference of 1e-4. If a method has
+   negative scores (SimpleNet), the difference is taken relative to the largest score,
+   because a score can be close to zero.
 
 **`profile.json`**
 
@@ -218,10 +221,11 @@ new runs and must not be adapted to their results:
 |---|---:|---:|---:|
 | PatchCore, AnomalyDINO | 0.0005 | 0 | 0.1 % |
 | RD++ | 0.005 | 3 | 10 % |
-| SimpleNet | 0.02 | 5 | 10 % |
+| SimpleNet | not judged | not judged | not judged |
 
 They only mark differences. All differences are printed, also those within the
-tolerance. The reference results in the repository have no `predictions.csv`; FN and FP
+tolerance. SimpleNet has no tolerances: its reference results come from another
+implementation, see [simplenet_implementation.md](simplenet_implementation.md). The reference results in the repository have no `predictions.csv`; FN and FP
 are then derived from the rounded precision and recall. Where that is ambiguous, the
 value is reported as unverifiable and counts as a problem.
 

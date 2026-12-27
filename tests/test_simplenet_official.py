@@ -50,6 +50,12 @@ def _relative(actual: torch.Tensor, expected: torch.Tensor) -> float:
     return float(((actual - expected).abs() / expected.abs().clamp(min=1e-12)).max())
 
 
+@pytest.fixture(autouse=True)
+def deterministic_convolutions(monkeypatch):
+    """Both implementations use this setting in real runs; it matters on a GPU."""
+    monkeypatch.setattr(torch.backends.cudnn, "deterministic", True)
+
+
 @pytest.fixture(scope="module")
 def official():
     return load_official()

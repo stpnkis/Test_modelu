@@ -2,7 +2,7 @@
 
 Procedure for repeating the benchmark with the new measurement of latency and memory.
 Follow the steps in order and do not continue after a failed check. The new code has not
-been run on a GPU yet; section 12 lists what is verified only here.
+been run on a GPU yet; section 13 lists what is verified only here.
 
 | Step | Duration |
 |---|---|
@@ -10,9 +10,12 @@ been run on a GPU yet; section 12 lists what is verified only here.
 | 5–6 Trial run on Bottle, comparison | about 45 minutes |
 | 7 Repeatability on Casting | about 1.5 hours |
 | 8 Check of PCB1 | minutes |
-| 9 Main benchmark, 72 runs | about 24 hours of fitting, plus scoring and profiling |
+| 9 Main benchmark of three methods, 54 runs | about 21 hours of fitting, plus scoring and profiling |
+| 10 SimpleNet: tests, comparison with the original, 42 runs | step 10.4 measures it |
 
-The durations are estimates from the fit times of the reference results (RTX 3090).
+The durations are estimates from the fit times of the reference results (RTX 3090). SimpleNet
+has a new implementation, so its old fit times do not apply. **It is not part of steps 5–9**
+and gets its own steps in section 10, which start with a comparison with the original code.
 
 ## 0. Variables
 
@@ -22,7 +25,9 @@ Use `bash`. Adapt the first three paths and run this block in every new terminal
 export OLD=~/Test_modelu                      # existing checkout with datasets/ and experiments/
 export NEW=~/Test_modelu_v2                   # new checkout, must not exist yet
 export BACKUP=/mnt/backup/benchmark_2026      # another disk, if possible
-export MODELS="patchcore rd_plus_plus simplenet anomalydino"
+export MODELS="patchcore rd_plus_plus simplenet anomalydino"   # images and backup
+export METHODS="patchcore rd_plus_plus anomalydino"             # steps 5 to 9
+export BRANCH=simplenet-official              # benchmark-v2 once it has been merged
 set -o pipefail
 ```
 
@@ -81,20 +86,21 @@ dependencies may differ from the reference, so a difference in step 6 can come f
 there.
 
 **Never run `docker compose build`, `docker system prune` or `docker volume prune` during
-this procedure.**
+this procedure.** The only new image is `simplenet-official` in step 10.1. It has its own
+name and does not change the others.
 
 ## 2. New checkout
 
-Clone the branch `benchmark-v2` into a new folder. Do not switch branches in the original
-checkout.
+Clone the branch into a new folder. Do not switch branches in the original checkout. The
+branch has to be on GitHub; if `git clone` does not find it, push it first.
 
 ```bash
-git clone -b benchmark-v2 https://github.com/stpnkis/Test_modelu.git "$NEW"
+git clone -b $BRANCH https://github.com/stpnkis/Test_modelu.git "$NEW"
 cd "$NEW"
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-python tools/ast_check.py | tail -n 1       # ... 0 problem(s).
+python tools/ast_check.py | tail -n 1       # ... 0 problem(s). Replaced on purpose: ...
 CUDA_VISIBLE_DEVICES= python -m pytest -q --ignore=tests/test_adapters.py
 git status --short                          # empty
 ```
@@ -153,13 +159,14 @@ the way.
 Tell the other users that the GPU is reserved. **If somebody starts a computation during a
 run, the run is stopped and has to be repeated.**
 
-## 5. Trial run: Bottle, seed 42, all methods
+## 5. Trial run: Bottle, seed 42, three methods
 
 ```bash
 mkdir -p ~/benchmark_logs
-python benchmark/run.py --dataset bottle --all-models --seeds 42 \
-    2>&1 | tee ~/benchmark_logs/bottle_42.log
-echo "exit code ${PIPESTATUS[0]}"           # 0
+for m in $METHODS; do
+    python benchmark/run.py --dataset bottle --model $m --seeds 42 \
+        2>&1 | tee ~/benchmark_logs/bottle_42_$m.log || { echo "FAILED: $m"; break; }
+done
 ```
 
 The split must be the one of the reference results, if the old split still exists:
@@ -217,7 +224,7 @@ repository.
 |---|---|
 | Exit code 0 | Continue. |
 | PatchCore or AnomalyDINO different | **Stop.** They do not train a network, so data, image or code differ. Compare the split (step 5), the image IDs (step 2) and `pip freeze` with the backup. |
-| RD++ or SimpleNet different | Write it down and continue with step 7, which shows the normal spread. |
+| RD++ different | Write it down and continue with step 7, which shows the normal spread. |
 
 **Do not change the tolerances after seeing results.** A difference outside the tolerance
 is reported as it is.
@@ -302,7 +309,10 @@ to their masks and check that the masks mark the defects.
 ## 9. PCB1 and the remaining datasets
 
 ```bash
-python benchmark/run.py --dataset pcb1 --all-models 2>&1 | tee ~/benchmark_logs/pcb1.log
+for m in $METHODS; do
+    python benchmark/run.py --dataset pcb1 --model $m 2>&1 \
+        | tee ~/benchmark_logs/pcb1_$m.log || break
+done
 python tools/compare_results.py --reference "$OLD/experiments" --dataset pcb1 \
     --save-json docs/comparison_pcb1.json
 python ~/check_runs.py experiments_v2
@@ -312,8 +322,10 @@ Then the rest. The finished Bottle runs with seed 42 are skipped:
 
 ```bash
 for d in casting wood bottle can vial; do
-    python benchmark/run.py --dataset $d --all-models 2>&1 \
-        | tee ~/benchmark_logs/$d.log || break
+    for m in $METHODS; do
+        python benchmark/run.py --dataset $d --model $m 2>&1 \
+            | tee ~/benchmark_logs/${d}_$m.log || break 2
+    done
 done
 ```
 
@@ -321,14 +333,14 @@ After an interruption, start the same command again. Finished runs are skipped.
 
 Fit times of the reference results for three seeds, in minutes:
 
-| Dataset | PatchCore | RD++ | SimpleNet | AnomalyDINO |
-|---|---:|---:|---:|---:|
-| Bottle | 1 | 67 | 13 | < 1 |
-| Wood | 2 | 112 | 14 | < 1 |
-| PCB1 | 17 | 448 | 37 | 1 |
-| Casting | 4 | 119 | 23 | < 1 |
-| Can | 6 | 318 | 34 | 1 |
-| Vial | 3 | 164 | 21 | < 1 |
+| Dataset | PatchCore | RD++ | AnomalyDINO |
+|---|---:|---:|---:|
+| Bottle | 1 | 67 | < 1 |
+| Wood | 2 | 112 | < 1 |
+| PCB1 | 17 | 448 | 1 |
+| Casting | 4 | 119 | < 1 |
+| Can | 6 | 318 | 1 |
+| Vial | 3 | 164 | < 1 |
 
 **Disk space:** about 35–40 GB, mostly saved detectors and RD++ checkpoints. When a
 profile is finished, `detector.pt` is no longer needed for the benchmark; delete it only
@@ -338,31 +350,147 @@ if nobody needs the detector.
 so rebuild the summaries afterwards:
 
 ```bash
-python benchmark/run.py --dataset bottle --all-models --mode fewshot
-python benchmark/run.py --dataset bottle --all-models --aggregate-only
+for m in $METHODS; do
+    python benchmark/run.py --dataset bottle --model $m --mode fewshot || break
+    python benchmark/run.py --dataset bottle --model $m --aggregate-only
+done
 ```
 
-## 10. Final check and storage
+## 10. SimpleNet
+
+The implementation was replaced by one that equals the official code
+([simplenet_implementation.md](simplenet_implementation.md)). Steps 10.1 and 10.2 show this
+on the GPU. **Do not change the configuration, whatever the results are:** no other noise,
+number of epochs or seed, and no reversed sign.
+
+### 10.1 Image and tests on the GPU
+
+The benchmark image `simplenet-simplenet` is used as it is: the new code needs no other
+packages, and the source is mounted. The original code needs additional ones, so it gets an
+image that is based on the benchmark image:
+
+```bash
+docker build -t simplenet-official -f third_party/simplenet_official.Dockerfile third_party
+docker run --rm --gpus all simplenet-official python -c "import torch, torchvision; print(torch.__version__, torch.version.cuda, torchvision.__version__, torch.cuda.is_available())"
+# 2.1.0 11.8 0.16.0 True
+
+docker compose -f models/simplenet/docker-compose.yml run --rm -T \
+    -v "$PWD:/repo:ro" -w /repo -e SIMPLENET_TEST_DEVICE=cuda simplenet \
+    bash -c "pip install -q --target /tmp/pytest pytest && PYTHONPATH=/tmp/pytest \
+        python -m pytest -q -s -p no:cacheprovider tests/test_simplenet_official.py" \
+    | tee docs/simplenet_gpu_tests.txt
+```
+
+All tests have to pass; the lines `[measured]` show the differences from the original. If a
+test fails, stop and look for the cause. Do not raise the limits.
+
+### 10.2 Comparison with the original on MVTec AD
+
+Needs MVTec AD in its original structure (`<category>/train/good`, `test`, `ground_truth`)
+with the categories Wood, Screw and Pill. The data in `datasets/` cannot be used, because
+their images are arranged differently. Screw and Pill are not part of the benchmark; Bottle
+is not used, because even the earlier faulty variant reached 0.998 there.
+
+```bash
+export MVTEC=/path/to/mvtec_anomaly_detection
+python tools/simplenet_check.py official --data "$MVTEC"
+python tools/simplenet_check.py new --data "$MVTEC"
+python tools/simplenet_check.py compare | tee docs/simplenet_reference_check.txt
+```
+
+Both use the official split, input 329/288, seed 0 and the configuration of `run.sh`. The
+original code additionally computes PRO on one CPU core after every fourth epoch; expect about
+20 minutes for this per 160 test images, in addition to the training. An interrupted command
+continues with the next category. After an interruption of `official`, first move
+`reference_check/official/<category>/output` away.
+
+| Column | Meaning |
+|---|---|
+| `official`, `new` | AUROC after the last epoch. **Criterion: difference up to 0.01 in every category.** |
+| `official max`, `new max` | highest of 40 tests; the original reports this value, selected with test data |
+| `paper` | published value (Wood 100, Screw 98.2, Pill 99.0 %), for orientation only |
+
+**If the criterion is not met, the benchmark runs are not started** (`run` refuses it). Report
+the table and the JSON files from `reference_check/` and look for the cause. Do not change the
+criterion.
+
+### 10.3 Repeatability: Casting, seed 42, twice
+
+```bash
+for r in run1 run2; do
+    python benchmark/run.py --dataset casting --model simplenet --seeds 42 \
+        --experiments-root experiments_v2_repeat/$r \
+        2>&1 | tee ~/benchmark_logs/casting_42_simplenet_$r.log || break
+done
+python tools/compare_results.py --reference experiments_v2_repeat/run1 \
+    --new experiments_v2_repeat/run2 --model simplenet \
+    --save-json docs/repeatability_casting_42_simplenet.json
+```
+
+The differences are shown without a judgement. Add them to the table in section 7.
+
+### 10.4 Estimate of the duration
+
+```bash
+python tools/simplenet_check.py estimate
+```
+
+Trains two epochs on every dataset, measures the second one and calculates the time for all
+runs. Nothing is stored in `experiments_v2/`.
+
+### 10.5 All 42 runs
+
+12 main runs (Bottle, Wood, PCB1, Casting), 6 on MVTec AD 2 (Can, Vial) and 24 with fewer
+training images. The list comes from the existing results in `experiments/`:
+
+```bash
+python tools/simplenet_check.py run --dry-run      # list only
+python tools/simplenet_check.py run 2>&1 | tee ~/benchmark_logs/simplenet.log
+```
+
+Finish section 8 first, because PCB1 is included. After an interruption, start the same
+command again; finished runs are skipped. The reference results come from the earlier variant,
+so the comparison only shows how much changes:
+
+```bash
+python tools/compare_results.py --reference "$OLD/experiments" --model simplenet \
+    --save-json docs/comparison_simplenet.json
+```
+
+**Report every AUROC below 0.5.** It is a valid result; the sign and the configuration stay
+as they are.
+
+### 10.6 Optional, after all runs: AUROC during the training
+
+```bash
+python tools/simplenet_check.py curve
+```
+
+Repeats the training with seed 42 and tests after every fourth epoch. This only explains the
+difference from published values, which are selected with test data. It must not influence any
+result, and the command refuses to start before all 42 runs are finished.
+
+## 11. Final check and storage
 
 ```bash
 python ~/check_runs.py experiments_v2                      # problems: 0
 python tools/compare_results.py --reference "$OLD/experiments" \
     --save-json docs/comparison_all.json | tee ~/benchmark_logs/comparison_all.txt
-ls -d experiments_v2/*/*/mode=*/n_train=*/seed=*/results.json | wc -l    # 72 without few-shot
+ls -d experiments_v2/*/*/mode=*/n_train=*/seed=*/results.json | wc -l    # 96: 3 x 18 and 42 of SimpleNet
 git status --short experiments                             # empty
 grep -rlE '/(home|Users|root)/' experiments_v2 --include='*.json' --include='*.csv'   # nothing
 
-git add experiments_v2 experiments_v2_repeat docs
+git add experiments_v2 experiments_v2_repeat reference_check docs
 git status --short | head
 git commit -m "Add results of the repeated benchmark"
-tar -czf "$BACKUP/experiments_v2.tar.gz" experiments_v2 experiments_v2_repeat
+tar -czf "$BACKUP/experiments_v2.tar.gz" experiments_v2 experiments_v2_repeat reference_check
 ```
 
-`git add` takes only `results.json`, `predictions.csv`, `profile.json`, `detector.json` and
-`summary.json`; detectors and checkpoints are ignored. Do not push before the results
+`git add` takes only `results.json`, `predictions.csv`, `profile.json`, `detector.json`,
+`training_log.csv`, `summary.json` and the JSON files of `reference_check/`; detectors and checkpoints are ignored. Do not push before the results
 have been reviewed.
 
-## 11. Problems
+## 12. Problems
 
 | Situation | Solution |
 |---|---|
@@ -373,15 +501,20 @@ have been reviewed.
 | `belongs to another run (different code)` | A file in `benchmark/`, `shared/` or `models/` was changed. Undo it (`git diff`), or use another `--experiments-root`. |
 | `contains an incomplete run` | Happens after a power failure. `mkdir -p experiments_v2/_aborted && mv <directory> experiments_v2/_aborted/`, then start again. |
 | Profile only has to be repeated | Move `profile.json` out of the run directory and start the same command; training is not repeated. |
+| `The runs are not started: …` (SimpleNet) | See step 10.2. If the implementation changed after the comparison, repeat `new` and `compare`: move `reference_check/new` away first. |
 | Container cannot download weights | The containers need internet access at the start of every run. |
 | `exclusive` is `null` | A query of nvidia-smi failed. Repeat the run if its latency is to be published. |
 
-## 12. What can only be verified here
+## 13. What can only be verified here
 
 - [ ] The images with the reference library versions exist and still run (steps 1, 2).
-- [ ] All methods reproduce the reference within the tolerances on the GPU (steps 6, 9).
-      Without a GPU, equality was shown only on the CPU with random weights and artificial
-      images.
+- [ ] PatchCore, RD++ and AnomalyDINO reproduce the reference within the tolerances on the
+      GPU (steps 6, 9). Without a GPU, equality was shown only on the CPU with random
+      weights and artificial images.
+- [ ] SimpleNet equals the official code on the GPU and on MVTec AD (steps 10.1, 10.2).
+- [ ] The image `simplenet-official` can be built and runs the original code (step 10.1).
+      Its package versions were tested without a container.
+- [ ] Duration and spread of SimpleNet (steps 10.3, 10.4).
 - [ ] Saved detectors give the same scores after loading on the GPU (step 5).
 - [ ] The own container is recognised, and real `nvidia-smi` output is read correctly
       (step 5, `own_max_memory_mb`). Only simulated output was tested.

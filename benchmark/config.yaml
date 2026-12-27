@@ -40,8 +40,10 @@ gpu:
 #   ranking:   absolute difference of AUROC and AU-PR
 #   errors:    absolute difference of FN and FP
 #   threshold: relative difference of the threshold
+#   null:      differences are shown but not judged
 tolerances:
   patchcore: {ranking: 0.0005, errors: 0, threshold: 0.001}
   anomalydino: {ranking: 0.0005, errors: 0, threshold: 0.001}
   rd_plus_plus: {ranking: 0.005, errors: 3, threshold: 0.10}
-  simplenet: {ranking: 0.02, errors: 5, threshold: 0.10}
+  # The reference results come from another implementation (archive/simplenet_custom).
+  simplenet: null

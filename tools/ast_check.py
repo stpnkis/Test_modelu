@@ -40,8 +40,16 @@ APPROVED_FILE = REPO_ROOT / "tools" / "ast_approved.json"
 # Everything that runs inside a model container or selects images.
 CHECKED_DIRS = ("shared/", "models/")
 
-# Files that were moved without any change of code.
-MOVED = {"models/patchcore/src/train.py": "archive/models/patchcore/train.py"}
+# Files that were moved. The original version is still compared at its new place.
+MOVED = {
+    "models/patchcore/src/train.py": "archive/models/patchcore/train.py",
+    "models/simplenet/src/run_benchmark.py": "archive/simplenet_custom/run_benchmark.py",
+    "models/simplenet/src/train.py": "archive/simplenet_custom/train.py",
+}
+
+# Code that was replaced on purpose, with the document that explains it. It has no
+# counterpart in the reference commit; tests/test_simplenet_official.py checks it.
+REPLACED = {"models/simplenet/src": "docs/simplenet_implementation.md"}
 
 MODULE = "<module>"
 
@@ -223,6 +231,11 @@ def main(argv: list[str] | None = None) -> int:
             moved = f"  -> {MOVED[path]}" if path in MOVED else ""
             print(f"  = {path}{moved}")
 
+    print("\nReplaced on purpose, not comparable with the reference commit:")
+    for directory, document in REPLACED.items():
+        for file in sorted((REPO_ROOT / directory).glob("*.py")):
+            print(f"  ! {file.relative_to(REPO_ROOT)}  (see {document})")
+
     problems = 0
     print("\nDifferences:")
     for diff in differences:
@@ -231,7 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         problems += violation is not None
         status = "PROBLEM" if violation else "ok"
         rule = entry["rule"] if entry else "-"
-        print(f"  [{status}] {diff.key}  ({rule})")
+        moved = f"  -> {MOVED[diff.path]}" if diff.path in MOVED else ""
+        print(f"  [{status}] {diff.key}{moved}  ({rule})")
         print(f"      {violation or entry['reason']}")
         if args.diff:
             print("\n".join(f"      | {line}" for line in diff.text().splitlines()))
@@ -246,7 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     same = len(paths) - len(changed_files)
     print(
         f"\n{len(paths)} files checked, {same} identical, "
-        f"{len(differences)} reviewed differences, {problems} problem(s)."
+        f"{len(differences)} reviewed differences, {problems} problem(s). "
+        f"Replaced on purpose: {', '.join(REPLACED)}"
     )
     return 1 if problems else 0
 

@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/DonaldRR/SimpleNet",
+  "commit": "351a2b8d4e8cfc944dbccbf9bc6ceda930c6f26b",
+  "licence": "MIT, see LICENSE",
+  "note": "Unmodified copies, used by the tests and the reference check only. The values are Git object IDs (SHA-1) of the files in this commit.",
+  "files": {
+    "LICENSE": "90a90a9338f7310271a0f80a84d179c56e69808d",
+    "backbones.py": "4adaf05ec972d6cbc4c1d119ca316f6552c83297",
+    "common.py": "2b5916f691481c7eaceec906960cfb5842435ef0",
+    "datasets/__init__.py": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "datasets/mvtec.py": "1d6d0858b7ac09a1a5e037c51451030efdac15e3",
+    "main.py": "1ae7801b9c9b7b51f98aad952c19c5dcf51f2227",
+    "metrics.py": "50efc3df37273c48b761cdd473df1f69b206e49d",
+    "resnet.py": "346b637c885da5956b24613e0c5de2d23ecad193",
+    "run.sh": "cc12de4795ef84ac5a36b29b5ee5a9b00ec7da56",
+    "simplenet.py": "ff5e3b2758897587f4882196634e6b1ecb9764dd",
+    "utils.py": "e489f3f1f2699b71c55331ca809b1d4d213631a2"
+  }
+}

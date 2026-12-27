@@ -112,7 +112,12 @@ def check_scores(
         actual += score(images.to(device))
         expected += batch["scores"]
     difference = np.abs(np.asarray(actual) - np.asarray(expected))
-    relative = difference / np.maximum(np.abs(expected), 1e-12)
+    scale = np.abs(expected)
+    if min(expected) < 0:
+        # Scores around zero (SimpleNet): relative to the largest one, because a
+        # difference relative to a value close to zero has no meaning.
+        scale = np.full_like(scale, scale.max())
+    relative = difference / np.maximum(scale, 1e-12)
     result = {
         "n_images": len(expected),
         "batch_size": reference["batch_size"],

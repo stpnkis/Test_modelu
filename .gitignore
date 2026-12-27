@@ -16,8 +16,8 @@ experiments/**/weights/
 experiments/**/*.log
 experiments/**/*.csv
 
-# --- New results: results.json, predictions.csv, detector.json, profile.json and
-# summary.json are versioned; everything else a run leaves behind is not ---
+# --- New results: results.json, predictions.csv, detector.json, profile.json,
+# training_log.csv and summary.json are versioned; other files of a run are not ---
 experiments_*/**
 !experiments_*/**/
 !experiments_*/**/results.json
@@ -25,6 +25,7 @@ experiments_*/**
 !experiments_*/**/detector.json
 !experiments_*/**/profile.json
 !experiments_*/**/summary.json
+!experiments_*/**/training_log.csv
 experiments_*/**/_aborted/
 
 # --- Splits (links to the datasets, created automatically) ---
@@ -34,6 +35,7 @@ splits_*/
 # --- Datasets ---
 dataset/
 datasets/
+!third_party/simplenet_official/datasets/
 
 # --- IDE / editor ---
 .vscode/

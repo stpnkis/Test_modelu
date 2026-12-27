@@ -26,7 +26,7 @@ testpaths = ["tests", "models"]
 line-length = 88
 target-version = "py310"
 # Archived files and the frozen copies of the original modules stay unchanged.
-extend-exclude = ["archive", "tests/reference"]
+extend-exclude = ["archive", "tests/reference", "third_party"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]

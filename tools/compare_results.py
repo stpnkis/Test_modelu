@@ -9,8 +9,11 @@ Compare new results with the reference results run by run.
 
 AUROC, AU-PR, FN, FP and the threshold are compared with the tolerances in
 benchmark/config.yaml. The tolerances only mark differences; every difference is
-printed. Exit code: 0 all runs within tolerance, 1 at least one difference or
-unverifiable value, 2 nothing to compare.
+printed. Exit code: 0 all judged runs within tolerance, 1 at least one difference
+or unverifiable value, 2 nothing to compare.
+
+A model without tolerances is shown but not judged. This is the case for SimpleNet:
+its reference results come from another implementation.
 """
 
 from __future__ import annotations
@@ -92,10 +95,15 @@ def read_run(path: Path) -> Dict[str, Any]:
 
 
 def compare_run(
-    reference: Dict[str, Any], new: Dict[str, Any], tolerance: Dict[str, float]
+    reference: Dict[str, Any],
+    new: Dict[str, Any],
+    tolerance: Optional[Dict[str, float]],
 ) -> Dict[str, Any]:
-    """Compare two runs; ``problems`` lists everything outside the tolerance."""
-    result: Dict[str, Any] = {"values": {}, "problems": []}
+    """Compare two runs; ``problems`` lists everything outside the tolerance.
+
+    Without a tolerance, ``not_judged`` contains the reason and ``problems`` is empty.
+    """
+    result: Dict[str, Any] = {"values": {}, "problems": [], "not_judged": None}
     for title, key, group in VALUES:
         old_value, new_value = reference[key], new[key]
         difference = None
@@ -104,9 +112,9 @@ def compare_run(
         else:
             difference = new_value - old_value
             if group == "threshold":
-                difference /= abs(old_value)
+                difference /= abs(old_value) or float("nan")
             # The stored metrics are rounded; ignore binary rounding noise only.
-            if not round(abs(difference), 9) <= tolerance[group]:
+            if tolerance and not round(abs(difference), 9) <= tolerance[group]:
                 result["problems"].append(title)
         result["values"][key] = {
             "reference": old_value,
@@ -115,6 +123,11 @@ def compare_run(
         }
     if reference["config"] != new["config"]:
         result["problems"].append("configuration")
+    if tolerance is None:
+        versions = {run["config"].get("implementation") for run in (reference, new)}
+        changed = len(versions) > 1
+        result["not_judged"] = "changed implementation" if changed else "no tolerance"
+        result["problems"] = []
     return result
 
 
@@ -137,6 +150,8 @@ def format_table(rows: List[Dict[str, Any]]) -> str:
         dataset, model, _, n_train, seed = row["run"]
         cells = [_format(key, row["values"][key]) for _, key, _ in VALUES]
         status = "DIFFERENT: " + ", ".join(row["problems"]) if row["problems"] else "ok"
+        if row["not_judged"]:
+            status = f"not judged: {row['not_judged']}"
         lines.append([dataset, model, str(n_train), str(seed), *cells, status])
     widths = [max(len(line[i]) for line in lines) for i in range(len(header))]
     return "\n".join(
@@ -187,10 +202,14 @@ def main(argv: List[str] | None = None) -> int:
     print("Values: new result (difference from the reference)\n")
     print(format_table(rows))
     problems = sum(bool(row["problems"]) for row in rows)
-    print(f"\n{len(rows)} runs compared, {problems} outside the tolerance.")
+    not_judged = sum(bool(row["not_judged"]) for row in rows)
+    print(
+        f"\n{len(rows)} runs compared, {problems} outside the tolerance, "
+        f"{not_judged} not judged."
+    )
     print("Tolerances (ranking: AUROC and AU-PR, errors: FN and FP, threshold):")
     for model in sorted({row["run"][1] for row in rows}):
-        print(f"  {model}: {tolerances[model]}")
+        print(f"  {model}: {tolerances[model] or 'none, differences are only shown'}")
     if args.save_json:
         args.save_json.parent.mkdir(parents=True, exist_ok=True)
         report = {"reference": str(args.reference), "new": str(args.new), "runs": rows}

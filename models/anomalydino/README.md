@@ -38,9 +38,10 @@ With 256 patches, the top 1 % are two patches.
 
 - The memory bank is not subsampled. GPU memory and latency therefore grow with the
   number of training images.
-- The DINOv2 code and weights come from torch.hub without a fixed revision. They are
-  stored in the Docker volume `anomalydino_dino_hub_cache`. Keep this volume: it
-  preserves the version used so far.
+- The DINOv2 code comes from torch.hub without a fixed revision. The original benchmark stored
+  it in the Docker volume `anomalydino_dino_hub_cache`. `tools/model_weights.py` copies this
+  version into `container_cache/`, or downloads the current one if the volume is missing. Its
+  digest is stored with every result. The weights are checked by their SHA-256.
 
 ## Files
 

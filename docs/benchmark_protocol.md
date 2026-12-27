@@ -120,7 +120,8 @@ runs with the same seed.
 `fit_time_s` in `results.json` is the time for the preparation of the detector. **For
 PatchCore it includes a validation pass over the test set** that anomalib performs
 after building the memory bank. It does not influence the scores, but the time is not
-the pure preparation time. For SimpleNet it includes loading the training images and passing
+the pure preparation time. The backbone weights come from a local cache, so no time contains
+a download; the reference results do contain it. For SimpleNet it includes loading the training images and passing
 them through the backbone in each of the 160 epochs, as in the official code.
 
 ## 6. Latency and memory
@@ -192,6 +193,10 @@ code had uncommitted changes (`git_dirty`), the Docker image ID, library version
 the GPU. The commit is recorded but not part of the fingerprint, so a commit that
 changes only documentation does not invalidate finished runs.
 
+**Pretrained weights.** `pretrained_weights` in `results.json` contains name and SHA-256 of the
+file that the run used, for AnomalyDINO also a digest of the DINOv2 code. The expected digests
+are listed in `benchmark/weights.py`; a run does not start with other files.
+
 **GPU.** `nvidia-smi` is queried on the host before every step and during it (every 5 s,
 every 2 s during profiling).
 
@@ -214,7 +219,10 @@ are stored. Processes that start and end between two samples are not noticed.
 - A finished run with the same fingerprint is skipped. With another fingerprint, or if
   files are missing, the command fails before anything is started.
 - If only `profile.json` is missing, only the profiling is repeated.
-- Datasets and splits are mounted read-only in the containers.
+- Datasets, splits and pretrained weights are mounted read-only in the containers, which have
+  no network access.
+- A dataset is run only after `tools/check_reference_data.py` has confirmed that its images and
+  splits are those of the original benchmark.
 
 ## 9. Comparison with the reference results
 
@@ -230,9 +238,11 @@ new runs and must not be adapted to their results:
 
 They only mark differences. All differences are printed, also those within the
 tolerance. SimpleNet has no tolerances: its reference results come from another
-implementation, see [simplenet_implementation.md](simplenet_implementation.md). The reference results in the repository have no `predictions.csv`; FN and FP
-are then derived from the rounded precision and recall. Where that is ambiguous, the
-value is reported as unverifiable and counts as a problem.
+implementation, see [simplenet_implementation.md](simplenet_implementation.md).
+
+The reference results in the repository have no `predictions.csv`; FN and FP are then derived
+from the rounded precision and recall. Where that is ambiguous, the value is reported as
+unverifiable and counts as a problem.
 
 ## Troubleshooting
 

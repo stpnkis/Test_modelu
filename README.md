@@ -34,8 +34,8 @@ experiments/   reference results of April 2026, read-only
 archive/       old logs, reports and scripts, not used by the code
 ```
 
-Created locally and not versioned: `datasets/`, `splits_v2/`. New results go to
-`experiments_v2/`.
+Created locally and not versioned: `datasets/`, `splits_v2/`, `container_cache/` (pretrained
+weights), `brno_state/` (logs and state of the queue). New results go to `experiments_v2/`.
 
 ## Requirements
 
@@ -43,8 +43,9 @@ Created locally and not versioned: `datasets/`, `splits_v2/`. New results go to
   without them, because it checks that the GPU is free.
 - Docker with Compose v2 and the NVIDIA Container Toolkit
 - Python 3.10 or newer on the host
-- Internet access: the containers download the backbone weights
-- About 40 GB of disk space for the main benchmark (saved detectors, checkpoints)
+- Internet access once, to fill the cache of pretrained weights; runs have no network
+- 60 GB of free disk space for the complete plan of `tools/brno.py`, which uses about 45 GB
+  (saved detectors, checkpoints)
 
 The reference results come from an RTX 3090 (24 GB).
 
@@ -122,6 +123,28 @@ python tools/inspect_dataset.py --dataset bottle    # dimensions, masks, alignme
 
 ## Usage
 
+### Complete benchmark without supervision
+
+```bash
+python tools/brno.py preflight --original /path/to/original/checkout --mvtec /path/to/mvtec_ad
+python tools/brno.py smoke      # up to 15 minutes, compares with the reference
+python tools/brno.py run        # all planned runs; the same command continues later
+python tools/brno.py status     # progress, problems, remaining time
+```
+
+`run` starts only after the two checks have passed for the current code. A failed run does not
+stop the others, and an occupied GPU only delays them. The plan, the rules and the procedure
+for the benchmark computer are in [docs/BRNO_RUNBOOK.md](docs/BRNO_RUNBOOK.md).
+
+### Single runs
+
+Two things are needed once before the first run:
+
+```bash
+python tools/model_weights.py                                      # fills container_cache/
+python tools/check_reference_data.py --original /path/to/original/checkout
+```
+
 ```bash
 # All methods with all training images and seeds 42, 1337, 2026
 python benchmark/run.py --dataset bottle --all-models
@@ -142,23 +165,27 @@ python benchmark/run.py --dataset bottle --all-models --aggregate-only
 
 Defaults are in [benchmark/config.yaml](benchmark/config.yaml), all options in
 `python benchmark/run.py --help`. The exit code is 0 on success, 1 if a run failed,
-2 if nothing could be started or the benchmark was stopped, and 3 if the dataset is
-refused because of its data.
+2 if nothing could be started or the benchmark was stopped, 3 if the dataset is refused
+because of its data or SimpleNet because of its comparison, and 130 after Ctrl+C.
 
 What to expect:
 
 - **Finished runs are skipped** if their fingerprint (configuration, dataset, split,
   code) matches. Otherwise the command ends with an error before it starts anything.
   Existing results are never overwritten.
-- **PCB1 needs a passed check.** Its runs start only after
+- **Every dataset needs a passed check.** Its runs start only after
   `tools/check_reference_data.py` has confirmed that images and splits are those of the
-  original benchmark. Other datasets are not affected
-  (`reference_data_required` in the configuration).
+  original benchmark (`reference_data_required` in the configuration). A problem blocks
+  only its own dataset. Training sizes that the original benchmark did not use are
+  refused as well.
+- **SimpleNet needs a passed comparison** with the official code
+  (`tools/simplenet_check.py`). With `--all-models`, only SimpleNet is left out.
 - **The GPU must be free.** A compute process of anybody else prevents a start and
   stops a running container. Graphics processes are allowed up to a total of 100 MiB;
   change this with `--gpu-display-limit-mb`.
 - **Failed runs** are moved to `experiments_v2/_aborted/` with the reason in
-  `aborted.json`.
+  `aborted.json`. `benchmark/run.py` then skips the remaining seeds of this method and goes on
+  with the next one; `tools/brno.py run` goes on with the next seed.
 - **Output directories** must start with `experiments_` and `splits_`. The reference
   directory `experiments/` is refused.
 
@@ -187,8 +214,8 @@ between methods. The fields are described in the
 # Compare new results with the reference results
 python tools/compare_results.py --dataset bottle --seed 42
 
-# Check that PCB1 has the images and splits of the original benchmark
-python tools/check_reference_data.py --original /path/to/original/checkout --dataset pcb1
+# Check that all datasets and splits are those of the original benchmark
+python tools/check_reference_data.py --original /path/to/original/checkout
 
 # Show that the computation code still equals the original version
 python tools/ast_check.py
@@ -221,7 +248,9 @@ python -m pytest
 The tests need neither a GPU nor Docker nor the datasets. The PatchCore part of
 `tests/test_adapters.py` is skipped if anomalib is not installed. These adapter
 tests build the full networks with random weights and take a few minutes; leave them
-out with `--ignore=tests/test_adapters.py`.
+out with `--ignore=tests/test_adapters.py`. `tests/test_brno.py` runs the queue with
+simulated containers, which also takes a few minutes; the output of a complete simulation
+can be seen with `python tests/brno_simulation.py --create /tmp/simulation`.
 
 ## Known limitations
 
@@ -239,10 +268,17 @@ out with `--ignore=tests/test_adapters.py`.
 - **Seeds do not always change the data.** With all training images, the three seeds of
   Can and Vial use identical images. For deterministic methods, the standard deviation
   there says nothing about the variability of the data.
-- **AU-PRO** is available for RD++ only and uses only defective images. Its value on
-  PCB1 is unusually low (0.22–0.25) and has not been explained yet.
-- **Not everything is pinned:** indirect Python dependencies, the revision of the DINOv2
-  repository and of the PatchCore backbone weights.
+- **AU-PRO** is available for RD++ only and uses only defective images. The value is
+  understated: the curve consists of 300 evenly spaced thresholds, and the point at the
+  limit of the false positive rate, 0.3, is missing in the integral. The metric was kept, so
+  that results stay comparable with the reference. The value on PCB1 is unusually low
+  (0.22–0.25) and has not been explained yet.
+- **The fit time of PatchCore contains a validation pass over the test set,** which anomalib
+  performs after building the memory bank. It does not influence the scores, but the value is
+  longer than the pure preparation time.
+- **Not everything is pinned:** indirect Python dependencies and the revision of the DINOv2
+  code. The digests of all pretrained weights are checked before every run, and the digest of
+  the DINOv2 code is stored with the results.
 - **The GPU is checked at intervals** (5 s, 2 s during profiling). A foreign process that
   starts and ends between two samples is not noticed.
 - **The reference results** have no commit ID (`git_sha` is "unknown"), and at least one

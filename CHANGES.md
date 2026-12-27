@@ -28,8 +28,26 @@ listed under [Not verified](#not-verified).
 - Profiling: if a method has negative scores, the check of the loaded detector is relative to
   the largest score, because scores of SimpleNet can be close to zero. Nothing changes for
   methods with positive scores.
-- `tools/simplenet_check.py` compares with the original on MVTec AD and starts the 42 runs only
-  after this comparison has passed. `tools/simplenet_mutation_check.py` checks the tests.
+- `tools/simplenet_check.py` compares with the original on MVTec AD.
+  `tools/simplenet_mutation_check.py` checks the tests.
+- The orchestrator starts SimpleNet only after this comparison has passed, for every command.
+  The criterion is a difference of the AUROC of at most 0.01. For a category that exceeds it, a
+  second run of the original code decides
+  ([rule](docs/simplenet_implementation.md#verification)).
+
+### Unattended operation
+
+- `tools/brno.py` with the commands `preflight`, `smoke`, `run` and `status` checks the
+  computer, makes a short trial and works through all planned runs. A failed run does not stop
+  the others, an occupied GPU only delays them, and the same command continues after an
+  interruption. The rules are in the [runbook](docs/BRNO_RUNBOOK.md#b-rules-of-the-queue).
+- Pretrained weights are downloaded once into `container_cache/`. Their SHA-256 is checked
+  before every run and stored in `results.json` (`pretrained_weights`). Containers of runs have
+  no network, and **the fit time contains no download any more**. Dockerfiles and requirements
+  are unchanged.
+- Ctrl+C, `kill` and a closed terminal stop the container, too. The output of a container can
+  be written to a file.
+- A damaged JSON file is reported with its path.
 
 ### Protection of existing data
 
@@ -40,10 +58,11 @@ listed under [Not verified](#not-verified).
 - Finished runs are skipped only if their fingerprint matches. Any mismatch is an error
   before the first run starts.
 - Failed and stopped runs are set aside in `_aborted/` with the reason.
-- PCB1 is run only with the images and splits of the original benchmark.
+- All six datasets are run only with the images and splits of the original benchmark.
   `tools/check_reference_data.py` compares them with the original checkout;
-  `benchmark/run.py` refuses PCB1 with exit code 3 until this check has passed, and again if
-  the data change. Other datasets are run regardless.
+  `benchmark/run.py` refuses a dataset with exit code 3 until its check has passed, and again
+  if the data change. Other datasets are not affected. If an original split no longer exists,
+  the test images in the original `predictions.csv` are sufficient, except for PCB1.
 - Splits are mounted read-only in the containers, as the datasets already were. `.git` is no
   longer mounted.
 
@@ -79,6 +98,8 @@ listed under [Not verified](#not-verified).
 
 | Tool | Purpose |
 |---|---|
+| `tools/brno.py` | checks, trial run, queue and status for the benchmark computer |
+| `tools/model_weights.py` | fills the cache of pretrained weights |
 | `tools/compare_results.py` | compares runs with the reference, tolerances per method |
 | `tools/ast_check.py` | proves that the computation code equals the original |
 | `tools/inspect_dataset.py` | dimensions, masks and alignment of a dataset |
@@ -173,8 +194,10 @@ Can only be checked on the benchmark computer; the procedure is in
   its package versions were tested without a container.
 - Latency and memory values, and loading of the saved detectors on a GPU.
 - The GPU check with real `nvidia-smi` output. The tests use simulated output.
-- The complete run with real containers. The tests replace the `docker` command.
-- Whether the local PCB1 images and splits are those of the original benchmark, and whether the
+- The complete run with real containers. The tests replace the `docker` command. Starting,
+  stopping and time limit of a container were tried with real Docker, but with another image
+  and without a GPU.
+- Whether the local images and splits are those of the original benchmark, and whether the
   masks fit.
 
 Known limitations of the benchmark itself are listed in the

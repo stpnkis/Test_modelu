@@ -107,6 +107,15 @@ reference check gives the same AUROC series as the original `train()`.
 `python tools/simplenet_mutation_check.py` introduces three errors in a copy of the code
 (reversed sign, no 3×3 neighbourhood, binary cross-entropy). The tests notice each of them.
 
-**Not verified yet:** agreement on a GPU and on real data. The comparison with the unmodified
-original on MVTec AD is described in the
-[runbook](BRNO_RUNBOOK.md#10-simplenet). The benchmark runs start only after it has passed.
+**Not verified yet:** agreement on a GPU and on real data. `tools/simplenet_check.py` compares
+with the unmodified original on Wood, Screw and Pill of MVTec AD. The benchmark refuses every
+run of SimpleNet until this comparison has passed. Its rules were fixed before the first run:
+
+1. The tests above pass on the GPU.
+2. The AUROC after the last epoch differs by at most 0.01 in every category.
+3. If a category exceeds this, the original code is run once more with the same seed. The
+   category passes with a note if the two runs of the original differ from each other by at
+   least as much as the new implementation from the first one. Otherwise it fails.
+
+`reference_check/summary.json` contains all values. The third rule is not a larger tolerance:
+it asks whether the original repeats its own result.

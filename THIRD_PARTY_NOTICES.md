@@ -117,13 +117,18 @@ Further dependencies are listed in `models/*/requirements.txt` and `requirements
 
 ## Pretrained weights
 
-| Weights | Used by | Source |
-|---|---|---|
-| `resnet50.a1_in1k` | PatchCore | timm, Hugging Face Hub |
-| `wide_resnet50_2`, `IMAGENET1K_V1` | RD++, SimpleNet | torchvision |
-| `dinov2_vits14` | AnomalyDINO | DINOv2, torch.hub |
+| Weights | Used by | Source | SHA-256 |
+|---|---|---|---|
+| `resnet50.a1_in1k` | PatchCore | timm, Hugging Face Hub, `model.safetensors` | `773525d5821d…` |
+| `wide_resnet50_2`, `IMAGENET1K_V1` | RD++, SimpleNet | torchvision, `wide_resnet50_2-95faca4d.pth` | `95faca4d1122…` |
+| `dinov2_vits14` | AnomalyDINO | DINOv2, `dinov2_vits14_pretrain.pth` | `b938bf1bc15c…` |
 
-They are downloaded at run time. Their licences were not checked separately. The
+`tools/model_weights.py` downloads them once and checks the complete digests, which are listed in
+`benchmark/weights.py`. According to the sources (December 2026), none of the three files has
+changed since 2023, so they are the files that the reference runs of April 2026 downloaded. The
+first runs did not store a digest; the comparison with their results is the only direct test.
+
+Their licences were not checked separately. The
 saved detectors (`detector.pt`) contain these weights; check the terms before passing
 detectors on.
 

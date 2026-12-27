@@ -11,13 +11,12 @@ from PIL import Image
 
 from shared import profile_detector
 from shared.detector_io import (
-    INFO_FILE,
-    WEIGHTS_FILE,
     _reference_batches,
     load_info,
     load_state,
     save_detector,
 )
+from shared.results_io import DETECTOR_INFO_FILE, DETECTOR_WEIGHTS_FILE
 
 CPU = torch.device("cpu")
 
@@ -100,7 +99,7 @@ def test_number_of_scores_must_match(tmp_path):
 
 def test_damaged_weights_are_rejected(saved):
     run_dir = saved[0]
-    with open(run_dir / WEIGHTS_FILE, "ab") as f:
+    with open(run_dir / DETECTOR_WEIGHTS_FILE, "ab") as f:
         f.write(b"x")
     with pytest.raises(ValueError, match="does not match the digest"):
         load_state(run_dir, load_info(run_dir))
@@ -126,7 +125,7 @@ def test_no_profile_if_the_scores_differ(saved, wrong):
     run_dir = saved[0]
     info = load_info(run_dir)
     info["config"]["scale"] *= wrong
-    (run_dir / INFO_FILE).write_text(json.dumps(info))
+    (run_dir / DETECTOR_INFO_FILE).write_text(json.dumps(info))
     with pytest.raises(profile_detector.ScoreMismatchError):
         profile_detector.profile_run(run_dir, _load, CPU, warmup=1, iterations=2)
     assert not (run_dir / "profile.json").exists()

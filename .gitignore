@@ -6,8 +6,9 @@ dist/
 build/
 .venv/
 .pytest_cache/
+.ruff_cache/
 
-# --- Experiment outputs (auto-generated — do not commit) ---
+# --- Reference results: only results.json and summaries are versioned ---
 experiments/*/logs/
 experiments/**/*.pth
 experiments/**/*.ckpt
@@ -15,10 +16,22 @@ experiments/**/weights/
 experiments/**/*.log
 experiments/**/*.csv
 
-# --- Dataset splits (auto-generated via symlinks) ---
-splits/
+# --- New results: results.json, predictions.csv, detector.json, profile.json and
+# summary.json are versioned; everything else a run leaves behind is not ---
+experiments_*/**
+!experiments_*/**/
+!experiments_*/**/results.json
+!experiments_*/**/predictions.csv
+!experiments_*/**/detector.json
+!experiments_*/**/profile.json
+!experiments_*/**/summary.json
+experiments_*/**/_aborted/
 
-# --- Dataset (large binary files — add manually) ---
+# --- Splits (links to the datasets, created automatically) ---
+splits/
+splits_*/
+
+# --- Datasets ---
 dataset/
 datasets/
 

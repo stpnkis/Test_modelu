@@ -1,43 +1,47 @@
-# Benchmark configuration
-# ======================
-# This is the single configuration file for the benchmark.
-# CLI flags override values here.
+# Benchmark configuration. Command-line options override these values.
+#
+# The whole file belongs to the fingerprint of a run: after any change here,
+# finished runs no longer match and are neither skipped nor overwritten.
 
-# ── Benchmark mode ───────────────────────────────────────────────────
-# "main"    — primary model-selection benchmark (max available train data)
-# "fewshot" — supplementary low-data robustness study (nested subsets)
-benchmark_mode: "main"
+benchmark_mode: "main"  # main (all training images) | fewshot (nested subsets)
+seeds: [42, 1337, 2026]  # fewshot uses only the first seed
+preprocessing_mode: "baseline"  # baseline | high_accuracy | edge_safe
 
-dataset_id: "wood"
-
-seeds: [42, 1337, 2026]
-
-# n_train_ok is now derived from the dataset registry for main mode.
-# For fewshot mode, the few_shot_levels from the registry are used.
-# This field is kept for backward compatibility / explicit override only.
-# n_train_ok: <use_registry_default>
-
-preprocessing_mode: "baseline" # baseline | high_accuracy | edge_safe
-image_size: 224 # derived from mode, but explicit for clarity
-
-batch_size_eval: 1 # always 1 for latency measurement
-
+# The number of training images comes from shared/dataset_registry.py.
 models:
   - patchcore
   - rd_plus_plus
   - simplenet
   - anomalydino
 
-# Thresholding
+# Decision threshold, computed from val/ok scores only
 threshold_strategy: "quantile"
 threshold_quantile_p: 0.98
 
-# Runtime profiling
-warmup_iterations: 10
-measured_iterations: 30
-
-# Paths (relative to repository root)
+# Output directories relative to the repository. The original experiments/ and
+# splits/ are reference data and are refused as output.
 paths:
-  datasets_root: "datasets"
-  splits_root: "splits"
-  experiments_root: "experiments"
+  splits_root: "splits_v2"
+  experiments_root: "experiments_v2"
+
+# Separate profiling of the saved detector (batch size 1)
+profiling:
+  warmup_iterations: 10
+  measured_iterations: 500
+
+# GPU check. A foreign compute process always stops a run.
+gpu:
+  display_limit_mb: 100  # total memory allowed for graphics processes
+  run_interval_s: 5
+  profile_interval_s: 2
+
+# Tolerances of tools/compare_results.py. They only mark differences from the
+# reference results and must not be adapted to new results.
+#   ranking:   absolute difference of AUROC and AU-PR
+#   errors:    absolute difference of FN and FP
+#   threshold: relative difference of the threshold
+tolerances:
+  patchcore: {ranking: 0.0005, errors: 0, threshold: 0.001}
+  anomalydino: {ranking: 0.0005, errors: 0, threshold: 0.001}
+  rd_plus_plus: {ranking: 0.005, errors: 3, threshold: 0.10}
+  simplenet: {ranking: 0.02, errors: 5, threshold: 0.10}

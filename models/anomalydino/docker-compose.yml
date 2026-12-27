@@ -1,12 +1,6 @@
-# =============================================================================
-# Docker Compose — AnomalyDINO Experiment
-# =============================================================================
-# Usage:
-#   docker compose build
-#   docker compose run --rm anomalydino python src/run_benchmark.py
+# AnomalyDINO container. Started by benchmark/run.py, which sets the BENCHMARK_* variables.
 #
-# GPU access requires NVIDIA Container Toolkit.
-# =============================================================================
+# Build:  docker compose -f models/anomalydino/docker-compose.yml build
 
 services:
   anomalydino:
@@ -20,20 +14,13 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
-      # Datasets (read-only)
       - ../../datasets:/app/datasets:ro
-      # Git metadata for commit traceability in results
-      - ../../.git:/app/.git:ro
-      # Centralized splits (shared across models)
-      - ../../splits:/app/splits
-      # Centralized experiment results (shared across models)
-      - ../../experiments:/app/experiments
-      # Shared benchmark module
+      - ../../${BENCHMARK_SPLITS_ROOT:-splits_v2}:/app/${BENCHMARK_SPLITS_ROOT:-splits_v2}:ro
+      - ../../${BENCHMARK_EXPERIMENTS_ROOT:-experiments_v2}:/app/${BENCHMARK_EXPERIMENTS_ROOT:-experiments_v2}
       - ../../shared:/app/shared:ro
-      # Live source mount — edit code without rebuilding the image
+      # Mounted, so code changes do not require a new image
       - ./src:/app/src
-      # DINOv2 hub cache
-      # Persist DINOv2 hub cache so weights aren't re-downloaded each run
+      # Keeps the DINOv2 code and weights between runs
       - dino_hub_cache:/tmp/.cache/torch/hub
     deploy:
       resources:

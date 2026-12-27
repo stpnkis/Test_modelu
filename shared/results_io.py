@@ -29,6 +29,21 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# Files in the results directory of a run
+RESULTS_FILE = "results.json"
+PREDICTIONS_FILE = "predictions.csv"
+DETECTOR_INFO_FILE = "detector.json"
+DETECTOR_WEIGHTS_FILE = "detector.pt"
+PROFILE_FILE = "profile.json"
+
+
+def write_json(value: Dict[str, Any], path: Path) -> None:
+    """Write a JSON file that is either complete or absent."""
+    partial = path.with_suffix(".partial")
+    with open(partial, "w") as f:
+        json.dump(value, f, indent=2)
+    os.replace(partial, path)
+
 
 # ── Environment metadata ─────────────────────────────────────────────────────
 

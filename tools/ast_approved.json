@@ -60,8 +60,13 @@
   },
   "shared/results_io.py::<module>": {
     "rule": "insert_only",
-    "reason": "Import of os.",
-    "digest": "29fc9f2435fe57a5"
+    "reason": "Import of os and names of the result files.",
+    "digest": "ae3ee0b84ce97b24"
+  },
+  "shared/results_io.py::write_json": {
+    "rule": "added",
+    "reason": "Writes a JSON file atomically.",
+    "digest": "4cec66c6c85b406a"
   },
   "shared/results_io.py::_get_provenance": {
     "rule": "added",

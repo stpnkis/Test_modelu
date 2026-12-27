@@ -30,15 +30,14 @@ import numpy as np
 import torch
 from PIL import Image
 
-from shared.detector_io import load_info, load_state, write_json
+from shared.detector_io import load_info, load_state
 from shared.preprocessing import build_transforms
-from shared.results_io import get_environment_record
+from shared.results_io import PROFILE_FILE, get_environment_record, write_json
 from shared.runtime_profiler import _synchronize
 from shared.seed_utils import set_seed
 
 logger = logging.getLogger(__name__)
 
-PROFILE_FILE = "profile.json"
 WARMUP = 10
 ITERATIONS = 500
 SCORE_TOLERANCE = 1e-4

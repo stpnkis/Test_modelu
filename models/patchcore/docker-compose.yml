@@ -1,15 +1,12 @@
-# =============================================================================
-# Docker Compose - PatchCore Experiment
-# =============================================================================
-# Run from this directory: docker compose run --rm patchcore python src/run_benchmark.py
-# GPU access via NVIDIA Container Toolkit (requires: docker context use default)
-# =============================================================================
+# PatchCore container. Started by benchmark/run.py, which sets the BENCHMARK_* variables.
+#
+# Build:  docker compose -f models/patchcore/docker-compose.yml build
 
 services:
   patchcore:
     build: .
     user: "${UID:-1000}:${GID:-1000}"
-    shm_size: '8gb'
+    shm_size: "8gb"
     gpus: all
     environment:
       - PYTHONPATH=/app
@@ -17,17 +14,11 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
-      # Datasets (read-only)
       - ../../datasets:/app/datasets:ro
-      # Git metadata for commit traceability in results
-      - ../../.git:/app/.git:ro
-      # Centralized splits (shared across models)
-      - ../../splits:/app/splits
-      # Centralized experiment results (shared across models)
-      - ../../experiments:/app/experiments
-      # Shared benchmark module
+      - ../../${BENCHMARK_SPLITS_ROOT:-splits_v2}:/app/${BENCHMARK_SPLITS_ROOT:-splits_v2}:ro
+      - ../../${BENCHMARK_EXPERIMENTS_ROOT:-experiments_v2}:/app/${BENCHMARK_EXPERIMENTS_ROOT:-experiments_v2}
       - ../../shared:/app/shared:ro
-      # Live source code mount — edit without rebuilding the image
+      # Mounted, so code changes do not require a new image
       - ./src:/app/src
     deploy:
       resources:

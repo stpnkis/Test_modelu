@@ -1,354 +1,512 @@
 """
-Orchestrator — runs benchmarks for a given dataset × model × seeds.
+Run the benchmark for one dataset: splits, model containers, profiling and
+aggregation over seeds.
 
-This module handles:
-  1. Dataset validation
-  2. Split creation for all seeds / n_train values
-  3. Dispatching training + evaluation to the appropriate model container
-  4. Result collection and aggregation
+All planned runs are checked before the first one starts. A finished run is
+skipped only if its fingerprint (configuration, dataset, split, code) matches;
+otherwise the benchmark ends with an error and nothing is overwritten.
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
+import os
+import re
 import subprocess
-import sys
-from pathlib import Path
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
+from benchmark.gpu_guard import GpuMonitor, check_gpu_free, container_pids
+from benchmark.provenance import code_fingerprint, docker_image_id, git_state
 from shared.aggregate import aggregate_seeds, save_summary
 from shared.dataset_schema import validate_dataset
-from shared.results_io import get_results_dir
-from shared.split_manager import create_split, get_split_dir
+from shared.fingerprint import run_fingerprint
+from shared.results_io import (
+    DETECTOR_INFO_FILE,
+    DETECTOR_WEIGHTS_FILE,
+    PREDICTIONS_FILE,
+    PROFILE_FILE,
+    RESULTS_FILE,
+    get_results_dir,
+    write_json,
+)
+from shared.split_manager import create_split
 
 logger = logging.getLogger(__name__)
 
+DATASETS_ROOT = "datasets"
 
-# ── Pre/post-run audit helpers ───────────────────────────────────────────────
+NEW = "new"
+NEEDS_PROFILE = "needs profile"
+FINISHED = "finished"
 
 
-def _audit_pre_run(
-    splits_root: str,
-    dataset_id: str,
-    seed: int,
-    n_train: int,
-) -> None:
-    """Verify that the split manifest exists before dispatching a model run."""
-    split_dir = get_split_dir(splits_root, dataset_id, seed, n_train)
-    manifest_path = split_dir / "manifest.json"
-    if not manifest_path.exists():
-        raise FileNotFoundError(
-            f"Pre-run audit FAILED: split manifest not found at {manifest_path}. "
-            f"Cannot run model without a valid split."
+class RunConflictError(RuntimeError):
+    """Existing results do not belong to the requested run."""
+
+
+class RunFailedError(RuntimeError):
+    """A model container failed or left unexpected results."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Options that do not influence the detection results."""
+
+    repo_root: Path
+    splits_root: str
+    experiments_root: str
+    display_limit_mb: float = 100
+    run_interval_s: float = 5
+    profile_interval_s: float = 2
+    warmup_iterations: int = 10
+    measured_iterations: int = 500
+    overwrite_splits: bool = False
+
+
+@dataclass(frozen=True)
+class RunSpec:
+    """One training and evaluation run."""
+
+    model_name: str
+    dataset_id: str
+    seed: int
+    n_train: int
+    preprocessing_mode: str
+    threshold_strategy: str
+    threshold_quantile_p: float
+
+    def __str__(self) -> str:
+        return (
+            f"{self.model_name} {self.dataset_id} n_train={self.n_train} "
+            f"seed={self.seed}"
         )
-    logger.debug("Pre-run audit OK: split manifest exists at %s", manifest_path)
 
-
-def _audit_post_run(
-    experiments_root: str,
-    dataset_id: str,
-    model_name: str,
-    seed: int,
-    preprocessing_mode: str,
-    n_train: int,
-) -> None:
-    """Verify that a model run produced the expected artifacts."""
-    results_dir = get_results_dir(
-        experiments_root, dataset_id, model_name, seed,
-        preprocessing_mode=preprocessing_mode, n_train=n_train,
-    )
-    results_json = results_dir / "results.json"
-    predictions_csv = results_dir / "predictions.csv"
-
-    missing = []
-    if not results_json.exists():
-        missing.append(str(results_json))
-    if not predictions_csv.exists():
-        missing.append(str(predictions_csv))
-
-    if missing:
-        raise FileNotFoundError(
-            f"Post-run audit FAILED for {model_name} seed={seed}: "
-            f"missing artifacts: {missing}"
+    def results_dir(self, experiments_root: str | Path) -> Path:
+        return get_results_dir(
+            experiments_root,
+            self.dataset_id,
+            self.model_name,
+            self.seed,
+            preprocessing_mode=self.preprocessing_mode,
+            n_train=self.n_train,
         )
-    logger.debug(
-        "Post-run audit OK: %s seed=%d -> results.json + predictions.csv present",
-        model_name, seed,
-    )
 
 
-def _resolve_model_dir(model_name: str, repo_root: Path) -> Path:
-    """Return the model directory for docker-compose."""
-    return repo_root / "models" / model_name
+# ── Checks before a run ──────────────────────────────────────────────────────
 
 
-def run_model_in_docker(
-    model_name: str,
-    dataset_id: str,
-    seed: int,
-    n_train: int,
-    preprocessing_mode: str,
-    repo_root: Path,
-    extra_args: Optional[List[str]] = None,
-    threshold_strategy: str = "quantile",
-    threshold_quantile_p: float = 0.98,
-) -> int:
-    """Launch a model's train+evaluate pipeline inside its Docker container.
+def check_output_root(repo_root: Path, root: str, prefix: str) -> Path:
+    """Accept only ``<prefix>_*`` directories inside the repository.
 
-    Args:
-        model_name:          e.g. ``"patchcore"``, ``"anomalydino"``
-        dataset_id:          Dataset identifier.
-        seed:                Random seed.
-        n_train:             Number of training OK images.
-        preprocessing_mode:  Preprocessing mode name.
-        repo_root:           Repository root path.
-        extra_args:          Additional CLI args to pass to the model script.
-        threshold_strategy:  Threshold strategy name.
-        threshold_quantile_p: Quantile p for threshold strategy.
-
-    Returns:
-        Subprocess return code (0 = success).
+    This protects the reference data in ``experiments/`` and ``splits/`` and keeps
+    all stored paths relative.
     """
-    model_dir = _resolve_model_dir(model_name, repo_root)
+    path = PurePosixPath(root)
+    if (
+        path.is_absolute()
+        or ".." in path.parts
+        or not re.fullmatch(rf"{prefix}_[\w.-]+", path.parts[0] if path.parts else "")
+    ):
+        raise ValueError(
+            f"Output directory {root!r} refused: use a path inside the repository "
+            f"that starts with '{prefix}_', e.g. '{prefix}_v2'"
+        )
+    if prefix == "splits" and len(path.parts) != 1:
+        # The relative links of a split must resolve in the container, too.
+        raise ValueError(f"Splits directory {root!r} must be at the repository root")
+    directory = repo_root / path
+    if directory.resolve() != repo_root.resolve() / path:
+        raise ValueError(f"Output directory {root!r} must not be a symbolic link")
+    return directory
 
-    cmd = [
+
+def check_dataset_location(repo_root: Path, dataset_id: str) -> Path:
+    """Return the dataset directory; it must really be inside the repository."""
+    dataset_dir = repo_root / DATASETS_ROOT / dataset_id
+    expected = repo_root.resolve() / DATASETS_ROOT / dataset_id
+    if dataset_dir.exists() and dataset_dir.resolve() != expected:
+        raise ValueError(
+            f"{dataset_dir} is a symbolic link. Its target is not visible in the "
+            f"model containers. Copy the data or use a bind mount (see README.md)."
+        )
+    return dataset_dir
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    with open(path) as f:
+        return json.load(f)
+
+
+def _check_fingerprint(path: Path, expected: Dict[str, str]) -> None:
+    stored = _read_json(path).get("fingerprint") or {}
+    if stored == expected:
+        return
+    parts = [
+        key.removesuffix("_sha256")
+        for key in expected
+        if key != "run_sha256" and stored.get(key) != expected[key]
+    ]
+    raise RunConflictError(
+        f"{path} belongs to another run (different {', '.join(parts)}). Nothing was "
+        f"changed. Keep it and choose another --experiments-root, or move it away."
+    )
+
+
+def run_state(run_dir: Path, fingerprint: Dict[str, str]) -> str:
+    """Decide whether a run is new, finished or only lacks its profile."""
+    if not run_dir.exists() or not any(run_dir.iterdir()):
+        return NEW
+    results_path = run_dir / RESULTS_FILE
+    if results_path.exists():
+        _check_fingerprint(results_path, fingerprint)
+    required = (RESULTS_FILE, PREDICTIONS_FILE, DETECTOR_INFO_FILE)
+    missing = [name for name in required if not (run_dir / name).exists()]
+    if not missing and "gpu_exclusivity" not in _read_json(results_path):
+        missing = ["gpu_exclusivity in results.json"]
+    if missing:
+        raise RunConflictError(
+            f"{run_dir} contains an incomplete run (missing: {', '.join(missing)}). "
+            f"Nothing was changed. Move the directory away to repeat the run."
+        )
+    profile_path = run_dir / PROFILE_FILE
+    if profile_path.exists():
+        _check_fingerprint(profile_path, fingerprint)
+        if "gpu_exclusivity" not in _read_json(profile_path):
+            raise RunConflictError(
+                f"{profile_path} is incomplete (missing: gpu_exclusivity). Nothing "
+                f"was changed. Move the file away to repeat the profiling."
+            )
+        return FINISHED
+    if not (run_dir / DETECTOR_WEIGHTS_FILE).exists():
+        raise RunConflictError(
+            f"{run_dir} has no {PROFILE_FILE} and no {DETECTOR_WEIGHTS_FILE} to "
+            f"create it from"
+        )
+    return NEEDS_PROFILE
+
+
+# ── Containers ───────────────────────────────────────────────────────────────
+
+
+def container_command(
+    spec: RunSpec, name: str, provenance: Dict[str, Any], script: List[str]
+) -> List[str]:
+    """Build the ``docker compose run`` command for one container."""
+    return [
         "docker",
         "compose",
         "-f",
-        str(model_dir / "docker-compose.yml"),
+        f"models/{spec.model_name}/docker-compose.yml",
         "run",
         "--rm",
-        model_name,
+        "--name",
+        name,
+        "-e",
+        f"BENCHMARK_PROVENANCE={json.dumps(provenance)}",
+        spec.model_name,
         "python",
+        *script,
+    ]
+
+
+def run_script(spec: RunSpec, settings: Settings) -> List[str]:
+    """Return the script and arguments of the training and evaluation run."""
+    return [
         "src/run_benchmark.py",
         "--dataset-id",
-        dataset_id,
+        spec.dataset_id,
         "--seed",
-        str(seed),
+        str(spec.seed),
         "--n-train",
-        str(n_train),
+        str(spec.n_train),
         "--preprocessing-mode",
-        preprocessing_mode,
+        spec.preprocessing_mode,
         "--threshold-strategy",
-        threshold_strategy,
+        spec.threshold_strategy,
         "--threshold-quantile-p",
-        str(threshold_quantile_p),
+        str(spec.threshold_quantile_p),
+        "--splits-root",
+        settings.splits_root,
+        "--experiments-root",
+        settings.experiments_root,
     ]
-    if extra_args:
-        cmd.extend(extra_args)
 
-    logger.info("Running: %s", " ".join(cmd))
 
-    result = subprocess.run(
-        cmd,
-        cwd=str(repo_root),
-        capture_output=False,
+def profile_script(spec: RunSpec, settings: Settings) -> List[str]:
+    """Return the module and arguments of the profiling step."""
+    return [
+        "-m",
+        "shared.profile_detector",
+        "--run-dir",
+        spec.results_dir(settings.experiments_root).as_posix(),
+        "--warmup",
+        str(settings.warmup_iterations),
+        "--iterations",
+        str(settings.measured_iterations),
+    ]
+
+
+def run_monitored(
+    command: List[str], name: str, monitor: GpuMonitor, settings: Settings
+) -> None:
+    """Run a container and watch the GPU until it ends.
+
+    The container is stopped if a foreign compute process appears or if the
+    benchmark is interrupted.
+    """
+    env = {
+        **os.environ,
+        "BENCHMARK_SPLITS_ROOT": settings.splits_root,
+        "BENCHMARK_EXPERIMENTS_ROOT": settings.experiments_root,
+        "UID": str(os.getuid()),
+        "GID": str(os.getgid()),
+    }
+    process = subprocess.Popen(command, cwd=settings.repo_root, env=env)
+    try:
+        while process.poll() is None:
+            monitor.sample()
+            try:
+                process.wait(timeout=monitor.interval_s)
+            except subprocess.TimeoutExpired:
+                pass
+        monitor.sample()
+    except BaseException:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        process.wait()
+        raise
+    if process.returncode != 0:
+        raise RunFailedError(f"Container exited with code {process.returncode}")
+
+
+def _set_aside(
+    spec: RunSpec,
+    settings: Settings,
+    step: str,
+    reason: BaseException,
+    monitor: Optional[GpuMonitor],
+) -> None:
+    """Record a failed step and move unfinished results out of the way."""
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    label = f"{stamp}_{spec.model_name}_{spec.dataset_id}_n{spec.n_train}_s{spec.seed}"
+    target = settings.repo_root / settings.experiments_root / "_aborted" / label
+    target.mkdir(parents=True)
+    run_dir = settings.repo_root / spec.results_dir(settings.experiments_root)
+    if step == "run" and run_dir.exists():
+        run_dir.rename(target / "results")
+    elif step == "profile" and (run_dir / PROFILE_FILE).exists():
+        (run_dir / PROFILE_FILE).rename(target / PROFILE_FILE)
+    record = {
+        "run": asdict(spec),
+        "step": step,
+        "reason": f"{type(reason).__name__}: {reason}",
+        "gpu_exclusivity": monitor.report() if monitor else None,
+    }
+    write_json(record, target / "aborted.json")
+    logger.error("%s: %s failed, details in %s", spec, step, target)
+
+
+def _execute(
+    spec: RunSpec,
+    settings: Settings,
+    provenance: Dict[str, Any],
+    step: str,
+) -> None:
+    """Run one step (``run`` or ``profile``) of a run and check its output."""
+    run_dir = settings.repo_root / spec.results_dir(settings.experiments_root)
+    name = f"benchmark-{spec.model_name}-{step}-{os.getpid()}"
+    if step == "run":
+        script, output = run_script(spec, settings), run_dir / RESULTS_FILE
+        interval = settings.run_interval_s
+    else:
+        script, output = profile_script(spec, settings), run_dir / PROFILE_FILE
+        interval = settings.profile_interval_s
+
+    planned_code = provenance["fingerprint"]["code_sha256"]
+    if code_fingerprint(settings.repo_root, spec.model_name) != planned_code:
+        raise RunConflictError("The code changed while the benchmark was running")
+    before = check_gpu_free(settings.display_limit_mb)
+    monitor = GpuMonitor(
+        display_limit_mb=settings.display_limit_mb,
+        interval_s=interval,
+        own_pids=lambda: container_pids(name),
     )
-    return result.returncode
+    logger.info("%s: %s", spec, "training and evaluation" if step == "run" else step)
+    try:
+        command = container_command(spec, name, provenance, script)
+        run_monitored(command, name, monitor, settings)
+        if not output.exists():
+            raise RunFailedError(f"The container did not create {output.name}")
+        result = _read_json(output)
+        result["gpu_exclusivity"] = {
+            **monitor.report(),
+            "memory_used_before_mb": before.memory_used_mb,
+        }
+        write_json(result, output)
+        _check_outputs(run_dir, settings, provenance["fingerprint"])
+    except BaseException as error:
+        _set_aside(spec, settings, step, error, monitor)
+        raise
+    if not monitor.exclusive:
+        logger.warning(
+            "%s: the GPU was not verifiably free, see gpu_exclusivity in %s",
+            spec,
+            output,
+        )
 
 
-def orchestrate(
+def _check_outputs(
+    run_dir: Path, settings: Settings, fingerprint: Dict[str, str]
+) -> None:
+    """Check that the files of a run are complete and free of personal data."""
+    run_state(run_dir, fingerprint)
+    with open(run_dir / PREDICTIONS_FILE, newline="") as f:
+        paths = [PurePosixPath(row["image_path"]) for row in csv.DictReader(f)]
+    for path in paths:
+        if path.parts[0] != settings.splits_root or ".." in path.parts:
+            raise RunFailedError(f"Unexpected image path in predictions.csv: {path}")
+    for file in (*run_dir.glob("*.json"), run_dir / PREDICTIONS_FILE):
+        match = re.search(r"/(home|Users|root)/[^\s\"',]*", file.read_text())
+        if match:
+            raise RunFailedError(f"{file.name} contains a home directory: {match[0]}")
+
+
+# ── Benchmark ────────────────────────────────────────────────────────────────
+
+
+def plan(specs: List[RunSpec], settings: Settings) -> Dict[RunSpec, Dict[str, Any]]:
+    """Create the splits and determine the state of every run.
+
+    Raises an error before anything is started if existing splits or results do
+    not match.
+    """
+    git = git_state(settings.repo_root)
+    if git["git_dirty"]:
+        logger.warning("The code has uncommitted changes; results are marked dirty")
+    models = {spec.model_name for spec in specs}
+    code = {m: code_fingerprint(settings.repo_root, m) for m in models}
+    images = {m: docker_image_id(settings.repo_root, m) for m in models}
+
+    manifests: Dict[tuple, Dict[str, Any]] = {}
+    planned = {}
+    for spec in specs:
+        split = (spec.dataset_id, spec.n_train, spec.seed)
+        if split not in manifests:
+            manifests[split] = create_split(
+                dataset_dir=settings.repo_root / DATASETS_ROOT / spec.dataset_id,
+                splits_root=settings.repo_root / settings.splits_root,
+                dataset_id=spec.dataset_id,
+                n_train=spec.n_train,
+                seed=spec.seed,
+                overwrite=settings.overwrite_splits,
+            )
+        fingerprint = run_fingerprint(
+            asdict(spec), manifests[split], code[spec.model_name]
+        )
+        run_dir = settings.repo_root / spec.results_dir(settings.experiments_root)
+        planned[spec] = {
+            "state": run_state(run_dir, fingerprint),
+            "provenance": {
+                **git,
+                "docker_image_id": images[spec.model_name],
+                "fingerprint": fingerprint,
+            },
+        }
+    return planned
+
+
+def run_benchmark(
     dataset_id: str,
     models: List[str],
+    seeds: List[int],
+    n_train_values: List[int],
+    preprocessing_mode: str,
+    threshold_strategy: str,
+    threshold_quantile_p: float,
+    settings: Settings,
+) -> Dict[int, Dict[str, Dict[str, Any]]]:
+    """Run all combinations and return ``{n_train: {model: summary}}``.
+
+    If a run fails, the remaining seeds of that model are skipped and its entry
+    contains ``error`` instead of a summary. A busy GPU ends the whole benchmark.
+    """
+    check_output_root(settings.repo_root, settings.splits_root, "splits")
+    experiments_dir = check_output_root(
+        settings.repo_root, settings.experiments_root, "experiments"
+    )
+    dataset_dir = check_dataset_location(settings.repo_root, dataset_id)
+    validate_dataset(dataset_dir, dataset_id=dataset_id)
+
+    specs = {
+        (n_train, model): [
+            RunSpec(
+                model,
+                dataset_id,
+                seed,
+                n_train,
+                preprocessing_mode,
+                threshold_strategy,
+                threshold_quantile_p,
+            )
+            for seed in seeds
+        ]
+        for n_train in n_train_values
+        for model in models
+    }
+    # Docker would create missing mount sources as root.
+    experiments_dir.mkdir(parents=True, exist_ok=True)
+    planned = plan([spec for group in specs.values() for spec in group], settings)
+    for spec, entry in planned.items():
+        logger.info("Planned: %s (%s)", spec, entry["state"])
+
+    summaries: Dict[int, Dict[str, Dict[str, Any]]] = {}
+    for (n_train, model), group in specs.items():
+        results = summaries.setdefault(n_train, {})
+        try:
+            for spec in group:
+                state, provenance = planned[spec]["state"], planned[spec]["provenance"]
+                if state == FINISHED:
+                    logger.info("%s: finished with the same fingerprint, skipped", spec)
+                if state == NEW:
+                    _execute(spec, settings, provenance, "run")
+                if state != FINISHED:
+                    _execute(spec, settings, provenance, "profile")
+        except RunFailedError as error:
+            logger.error("Skipping the remaining seeds of %s", model)
+            results[model] = {"model_name": model, "error": f"{spec}: {error}"}
+            continue
+        results[model] = aggregate(
+            settings, dataset_id, model, seeds, n_train, preprocessing_mode
+        )
+    return summaries
+
+
+def aggregate(
+    settings: Settings,
+    dataset_id: str,
+    model_name: str,
     seeds: List[int],
     n_train: int,
     preprocessing_mode: str,
-    datasets_root: str,
-    splits_root: str,
-    experiments_root: str,
-    repo_root: Optional[str] = None,
-    threshold_strategy: str = "quantile",
-    threshold_quantile_p: float = 0.98,
 ) -> Dict[str, Any]:
-    """Run the full benchmark for one dataset.
-
-    Steps:
-      1. Validate dataset
-      2. Create splits for all seeds
-      3. Run each model for each seed
-      4. Aggregate and save summaries
-
-    Returns:
-        Dictionary of per-model summaries.
-    """
-    if repo_root is None:
-        repo_root = str(Path(__file__).resolve().parent.parent)
-    repo_root_path = Path(repo_root)
-
-    dataset_dir = Path(datasets_root) / dataset_id
-
-    # 1. Validate
-    logger.info("Validating dataset: %s", dataset_id)
-    validate_dataset(dataset_dir, dataset_id=dataset_id)
-
-    # 2. Create splits for all seeds
-    for seed in seeds:
-        logger.info("Creating split: seed=%d  n_train=%d", seed, n_train)
-        create_split(
-            dataset_dir=str(dataset_dir),
-            splits_root=splits_root,
-            dataset_id=dataset_id,
-            n_train=n_train,
-            seed=seed,
-        )
-
-    # 3. Run each model
-    logger.info(
-        "Run config: experiments_root=%s  seeds=%s  n_train=%d  "
-        "preprocessing=%s  threshold=%s(p=%.4f)",
-        experiments_root, seeds, n_train, preprocessing_mode,
-        threshold_strategy, threshold_quantile_p,
+    """Aggregate the seeds of one model and write ``summary.json``."""
+    root = check_output_root(
+        settings.repo_root, settings.experiments_root, "experiments"
     )
-
-    results_map: Dict[str, Dict[str, Any]] = {}
-    for model_name in models:
-        logger.info("=" * 60)
-        logger.info("  MODEL: %s", model_name)
-        logger.info("=" * 60)
-
-        seed_failed = False
-        failed_seed = None
-        failed_rc = None
-        for seed in seeds:
-            logger.info("  Seed: %d", seed)
-
-            # Pre-run audit: split manifest must exist
-            _audit_pre_run(splits_root, dataset_id, seed, n_train)
-
-            # Skip if results already exist (saves time for few-shot reruns)
-            existing_dir = get_results_dir(
-                experiments_root, dataset_id, model_name, seed,
-                preprocessing_mode=preprocessing_mode, n_train=n_train,
-            )
-            if (existing_dir / "results.json").exists() and (existing_dir / "predictions.csv").exists():
-                logger.info(
-                    "  SKIP: %s seed=%d n_train=%d — results already exist at %s",
-                    model_name, seed, n_train, existing_dir,
-                )
-                continue
-
-            rc = run_model_in_docker(
-                model_name=model_name,
-                dataset_id=dataset_id,
-                seed=seed,
-                n_train=n_train,
-                preprocessing_mode=preprocessing_mode,
-                repo_root=repo_root_path,
-                threshold_strategy=threshold_strategy,
-                threshold_quantile_p=threshold_quantile_p,
-            )
-            if rc != 0:
-                logger.error(
-                    "FAILED: model=%s seed=%d returned code %d — "
-                    "aborting remaining seeds for this model.",
-                    model_name,
-                    seed,
-                    rc,
-                )
-                seed_failed = True
-                failed_seed = seed
-                failed_rc = rc
-                break
-
-            # Post-run audit: results.json + predictions.csv must exist
-            _audit_post_run(
-                experiments_root, dataset_id, model_name, seed,
-                preprocessing_mode, n_train,
-            )
-
-        if seed_failed:
-            results_map[model_name] = {
-                "error": (
-                    f"Docker run failed for seed {failed_seed} "
-                    f"(exit code {failed_rc})"
-                ),
-                "model_name": model_name,
-                "dataset_id": dataset_id,
-            }
-            logger.warning(
-                "Skipping aggregation for %s due to seed failure.", model_name
-            )
-            continue
-
-        # 4. Aggregate (with consistency validation)
-        logger.info(
-            "Aggregating %s: seeds=%s  n_train=%d  mode=%s",
-            model_name, seeds, n_train, preprocessing_mode,
-        )
-        summary = aggregate_seeds(
-            experiments_root=experiments_root,
-            dataset_id=dataset_id,
-            model_name=model_name,
-            seeds=seeds,
-            preprocessing_mode=preprocessing_mode,
-            n_train=n_train,
-        )
-
-        # Post-aggregation audit: seed count must match
-        if summary["n_seeds_found"] != summary["n_seeds_expected"]:
-            raise RuntimeError(
-                f"Post-aggregation audit FAILED for {model_name}: "
-                f"expected {summary['n_seeds_expected']} seeds, "
-                f"found {summary['n_seeds_found']}"
-            )
-
-        summary_path = (
-            Path(experiments_root)
-            / dataset_id
-            / model_name
-            / f"mode={preprocessing_mode}"
-            / f"n_train={n_train}"
-            / "summary.json"
-        )
-        save_summary(summary, summary_path)
-        results_map[model_name] = summary
-
-    return results_map
-
-
-def orchestrate_few_shot(
-    dataset_id: str,
-    models: List[str],
-    seeds: List[int],
-    few_shot_sizes: List[int],
-    preprocessing_mode: str,
-    datasets_root: str,
-    splits_root: str,
-    experiments_root: str,
-    repo_root: Optional[str] = None,
-    threshold_strategy: str = "quantile",
-    threshold_quantile_p: float = 0.98,
-) -> Dict[str, Dict[int, Dict[str, Any]]]:
-    """Run the few-shot sample-efficiency study.
-
-    Runs the full benchmark for each n_train in *few_shot_sizes*.
-
-    Returns:
-        Nested dict: ``{model_name: {n_train: summary_dict}}``.
-    """
-    # Few-shot uses a single seed — averaging is done across datasets, not seeds.
-    seeds = seeds[:1]
-    logger.info("Few-shot mode: using single seed %d", seeds[0])
-
-    results: Dict[str, Dict[int, Dict[str, Any]]] = {}
-    for n_train in few_shot_sizes:
-        logger.info("=" * 70)
-        logger.info("  FEW-SHOT STUDY: n_train=%d", n_train)
-        logger.info("=" * 70)
-        summaries = orchestrate(
-            dataset_id=dataset_id,
-            models=models,
-            seeds=seeds,
-            n_train=n_train,
-            preprocessing_mode=preprocessing_mode,
-            datasets_root=datasets_root,
-            splits_root=splits_root,
-            experiments_root=experiments_root,
-            repo_root=repo_root,
-            threshold_strategy=threshold_strategy,
-            threshold_quantile_p=threshold_quantile_p,
-        )
-        for model_name, summary in summaries.items():
-            results.setdefault(model_name, {})[n_train] = summary
-    return results
+    summary = aggregate_seeds(
+        experiments_root=root,
+        dataset_id=dataset_id,
+        model_name=model_name,
+        seeds=seeds,
+        preprocessing_mode=preprocessing_mode,
+        n_train=n_train,
+    )
+    run_dir = get_results_dir(
+        root, dataset_id, model_name, seeds[0], preprocessing_mode, n_train
+    )
+    save_summary(summary, run_dir.parent / "summary.json")
+    return summary

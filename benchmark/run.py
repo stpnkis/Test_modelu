@@ -1,29 +1,25 @@
 #!/usr/bin/env python3
 """
-Benchmark CLI — main entry point for running anomaly-detection benchmarks.
+Command-line interface of the benchmark.
 
-Supports two benchmark modes:
-    ``main``    — primary model-selection benchmark (max available train data)
-    ``fewshot`` — supplementary low-data robustness study (nested subsets)
+Examples:
 
-Usage examples:
+    # All models on one dataset with all available training images
+    python benchmark/run.py --dataset wood --all-models
 
-    # Main benchmark (default): uses max train data per dataset registry
-    python benchmark/run.py --dataset wood --model patchcore --mode main
+    # One model and one seed
+    python benchmark/run.py --dataset bottle --model patchcore --seeds 42
 
-    # Main benchmark with all models
-    python benchmark/run.py --dataset wood --all-models --mode main
-
-    # Few-shot study: runs all nested sizes from dataset registry
+    # Few-shot study with nested training subsets (first seed only)
     python benchmark/run.py --dataset wood --model patchcore --mode fewshot
 
-    # Explicit override (advanced)
-    python benchmark/run.py --dataset wood --model patchcore \\
-        --n-train-ok 100 --seeds 42 1337 2026
+    # Check the dataset or rebuild the summaries without running a model
+    python benchmark/run.py --dataset wood --validate-only
+    python benchmark/run.py --dataset wood --all-models --aggregate-only
 
-    # Aggregate only (no training)
-    python benchmark/run.py --dataset wood --aggregate-only --mode main
+Settings that are not given come from benchmark/config.yaml.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,343 +27,178 @@ import json
 import logging
 import sys
 from pathlib import Path
-
-# ── Ensure shared/ and benchmark/ are importable ────────────────────────────
-REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT))
+from typing import Any, Dict, List
 
 import yaml
 
-from shared.aggregate import aggregate_seeds, format_latex_row, save_summary
-from shared.dataset_schema import validate_dataset
-from shared.dataset_registry import (
-    get_dataset_config,
-    get_main_n_train,
-    get_few_shot_levels,
-)
-from shared.split_manager import create_split
-from benchmark.orchestrator import (
-    orchestrate,
-    orchestrate_few_shot,
-    run_model_in_docker,
-)
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 
-logger = logging.getLogger(__name__)
+from benchmark.gpu_guard import GpuBusyError, GpuQueryError  # noqa: E402
+from benchmark.orchestrator import (  # noqa: E402
+    RunConflictError,
+    Settings,
+    aggregate,
+    check_dataset_location,
+    run_benchmark,
+)
+from benchmark.provenance import ProvenanceError  # noqa: E402
+from shared.aggregate import format_latex_row  # noqa: E402
+from shared.dataset_registry import DATASET_CONFIGS, get_dataset_config  # noqa: E402
+from shared.dataset_schema import (  # noqa: E402
+    DatasetValidationError,
+    validate_dataset,
+)
+from shared.split_manager import SplitExistsError  # noqa: E402
 
 DEFAULT_CONFIG = REPO_ROOT / "benchmark" / "config.yaml"
-ALL_MODELS = ["patchcore", "rd_plus_plus", "simplenet", "anomalydino"]
+
+SUMMARY_KEYS = (
+    "auroc",
+    "average_precision",
+    "precision",
+    "recall",
+    "f1",
+    "aupro",
+    "model_only_latency_ms",
+    "end_to_end_latency_ms",
+    "gpu_peak_memory_mb",
+    "fit_time_s",
+)
 
 
-def load_config(path: Path) -> dict:
-    """Load YAML config with defaults."""
-    with open(path) as f:
-        return yaml.safe_load(f)
-
-
-def setup_logging(verbose: bool = False) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[logging.StreamHandler(sys.stdout)],
-    )
-
-
-def main() -> None:
+def build_parser(models: List[str]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Anomaly Detection Benchmark CLI",
+        description="Anomaly detection benchmark",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
-        "--dataset",
-        required=True,
-        help="Dataset ID (must exist under datasets/<id>/)",
-    )
-    parser.add_argument(
-        "--model",
-        type=str,
-        default=None,
-        help="Model to benchmark (e.g. patchcore, anomalydino)",
-    )
-    parser.add_argument(
-        "--all-models",
-        action="store_true",
-        help="Run all models",
-    )
-    parser.add_argument(
-        "--mode",
-        type=str,
-        default=None,
-        choices=["main", "fewshot"],
-        help="Benchmark mode: main (max train data) or fewshot (nested subsets). "
-        "Overrides config.yaml benchmark_mode.",
-    )
-    parser.add_argument(
-        "--n-train-ok",
-        type=int,
-        default=None,
-        help="Number of OK training images (overrides registry default). "
-        "In main mode, defaults to the dataset's main_train_ok from the registry.",
-    )
-    parser.add_argument(
-        "--seeds",
-        type=int,
-        nargs="+",
-        default=None,
-        help="Seeds to use (overrides config.yaml)",
-    )
-    parser.add_argument(
+    add = parser.add_argument
+    add("--dataset", required=True, choices=sorted(DATASET_CONFIGS))
+    add("--model", choices=models, help="run one model")
+    add("--all-models", action="store_true", help="run all configured models")
+    add("--mode", choices=["main", "fewshot"], help="benchmark mode")
+    add("--n-train-ok", type=int, help="number of training images (main mode only)")
+    add("--seeds", type=int, nargs="+")
+    add(
         "--preprocessing-mode",
-        type=str,
-        default=None,
-        help="Preprocessing mode: baseline | high_accuracy | edge_safe",
+        choices=["baseline", "high_accuracy", "edge_safe"],
     )
-    parser.add_argument(
-        "--config",
-        type=str,
-        default=str(DEFAULT_CONFIG),
-        help="Path to config.yaml",
-    )
-    parser.add_argument(
-        "--aggregate-only",
+    add("--experiments-root", help="output directory, must start with experiments_")
+    add("--splits-root", help="split directory, must start with splits_")
+    add(
+        "--overwrite-splits",
         action="store_true",
-        help="Only aggregate existing results (no training)",
+        help="replace existing splits that differ from the requested ones",
     )
-    parser.add_argument(
-        "--validate-only",
-        action="store_true",
-        help="Only validate the dataset (no training)",
+    add(
+        "--gpu-display-limit-mb",
+        type=float,
+        help="GPU memory allowed for graphics processes in total",
     )
-    parser.add_argument(
-        "--few-shot",
-        action="store_true",
-        help="(DEPRECATED: use --mode fewshot) "
-        "Run few-shot study — equivalent to --mode fewshot.",
-    )
-    parser.add_argument("-v", "--verbose", action="store_true")
+    add("--aggregate-only", action="store_true", help="only rebuild summary.json")
+    add("--validate-only", action="store_true", help="only check the dataset")
+    add("-v", "--verbose", action="store_true")
+    return parser
 
-    args = parser.parse_args()
-    setup_logging(args.verbose)
 
-    # ── Load config ──────────────────────────────────────────────────
-    cfg = load_config(Path(args.config))
-    paths = cfg.get("paths", {})
+def _print_summary(summary: Dict[str, Any]) -> None:
+    if "error" in summary:
+        print(f"\n{summary['model_name']}: FAILED ({summary['error']})")
+        return
+    print(f"\n{summary['model_name']} (seeds {summary['seeds']}):")
+    for key in SUMMARY_KEYS:
+        mean, std = summary["mean"][key], summary["std"][key]
+        value = "N/A" if mean == "N/A" else f"{mean:.4f} ± {std:.4f}"
+        print(f"  {key:26s} {value}")
+    print(f"  LaTeX: {format_latex_row(summary)}")
 
-    dataset_id = args.dataset
-    seeds = args.seeds or cfg.get("seeds", [42, 1337, 2026])
-    preprocessing_mode = args.preprocessing_mode or cfg.get(
-        "preprocessing_mode", "baseline"
-    )
 
-    # ── Resolve benchmark mode ──────────────────────────────────────
-    if args.few_shot:
-        logger.warning("--few-shot is deprecated. Use --mode fewshot instead.")
-    benchmark_mode = (
-        args.mode
-        or ("fewshot" if args.few_shot else None)
-        or cfg.get("benchmark_mode", "main")
+def main(argv: List[str] | None = None) -> int:
+    cfg = yaml.safe_load(DEFAULT_CONFIG.read_text(encoding="utf-8"))
+    parser = build_parser(cfg["models"])
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        stream=sys.stdout,
     )
 
-    # ── Resolve n_train from registry or override ───────────────────
+    if not args.validate_only and bool(args.model) == args.all_models:
+        parser.error("specify either --model <name> or --all-models")
+    models = cfg["models"] if args.all_models else [args.model]
+    seeds = args.seeds or cfg["seeds"]
+    preprocessing_mode = args.preprocessing_mode or cfg["preprocessing_mode"]
+
+    dataset = get_dataset_config(args.dataset)
+    if (args.mode or cfg["benchmark_mode"]) == "fewshot":
+        if args.n_train_ok is not None:
+            parser.error("--n-train-ok cannot be combined with --mode fewshot")
+        n_train_values = dataset.few_shot_levels
+        seeds = seeds[:1]
+    else:
+        n_train_values = [args.n_train_ok or dataset.main_train_ok]
+
+    limit = args.gpu_display_limit_mb
+    settings = Settings(
+        repo_root=REPO_ROOT,
+        splits_root=args.splits_root or cfg["paths"]["splits_root"],
+        experiments_root=args.experiments_root or cfg["paths"]["experiments_root"],
+        display_limit_mb=cfg["gpu"]["display_limit_mb"] if limit is None else limit,
+        run_interval_s=cfg["gpu"]["run_interval_s"],
+        profile_interval_s=cfg["gpu"]["profile_interval_s"],
+        warmup_iterations=cfg["profiling"]["warmup_iterations"],
+        measured_iterations=cfg["profiling"]["measured_iterations"],
+        overwrite_splits=args.overwrite_splits,
+    )
+
     try:
-        ds_cfg = get_dataset_config(dataset_id)
-    except KeyError as e:
-        parser.error(str(e))
-        return
-
-    if args.n_train_ok is not None:
-        n_train = args.n_train_ok
-    elif benchmark_mode == "main":
-        n_train = ds_cfg.main_train_ok
-    else:
-        # fewshot mode — n_train is not used directly; few_shot_levels are
-        n_train = ds_cfg.main_train_ok  # placeholder for aggregate-only
-
-    few_shot_levels = list(ds_cfg.few_shot_levels)
-
-    logger.info(
-        "Mode: %s  dataset: %s  n_train: %d  few_shot_levels: %s",
-        benchmark_mode,
-        dataset_id,
-        n_train,
-        few_shot_levels if benchmark_mode == "fewshot" else "N/A",
-    )
-
-    # ── Validate config early ───────────────────────────────────────────────
-    VALID_PREPROCESSING_MODES = {"baseline", "high_accuracy", "edge_safe"}
-    VALID_THRESHOLD_STRATEGIES = {"quantile", "max", "k_sigma"}
-    if preprocessing_mode not in VALID_PREPROCESSING_MODES:
-        parser.error(
-            f"Invalid --preprocessing-mode '{preprocessing_mode}'. "
-            f"Must be one of: {sorted(VALID_PREPROCESSING_MODES)}"
-        )
-    threshold_strategy_raw = cfg.get("threshold_strategy", "quantile")
-    if threshold_strategy_raw not in VALID_THRESHOLD_STRATEGIES:
-        parser.error(
-            f"Invalid threshold_strategy '{threshold_strategy_raw}' in config. "
-            f"Must be one of: {sorted(VALID_THRESHOLD_STRATEGIES)}"
-        )
-
-    datasets_root = paths.get("datasets_root", "datasets")
-    splits_root = paths.get("splits_root", "splits")
-    experiments_root = paths.get("experiments_root", "experiments")
-    threshold_strategy = cfg.get("threshold_strategy", "quantile")
-    threshold_quantile_p = cfg.get("threshold_quantile_p", 0.98)
-
-    # Resolve models
-    if args.all_models:
-        models = cfg.get("models", ALL_MODELS)
-    elif args.model:
-        models = [args.model]
-    else:
-        parser.error("Specify --model <name> or --all-models")
-        return
-
-    dataset_dir = Path(datasets_root) / dataset_id
-
-    # ── Validate only ────────────────────────────────────────────────
-    if args.validate_only:
-        stats = validate_dataset(dataset_dir, dataset_id=dataset_id)
-        print(json.dumps(stats, indent=2))
-        return
-
-    # ── Aggregate only ───────────────────────────────────────────────
-    if args.aggregate_only:
-        logger.info("=" * 70)
-        logger.info("  AGGREGATE-ONLY RUN (no training)")
-        logger.info(
-            "  dataset=%s  models=%s  seeds=%s  n_train=%d  mode=%s",
-            dataset_id, models, seeds, n_train, preprocessing_mode,
-        )
-        logger.info("  experiments_root=%s", experiments_root)
-        logger.info("=" * 70)
-        for model_name in models:
-            summary = aggregate_seeds(
-                experiments_root,
-                dataset_id,
-                model_name,
-                seeds,
-                preprocessing_mode=preprocessing_mode,
-                n_train=n_train,
-            )
-            summary_path = (
-                Path(experiments_root)
-                / dataset_id
-                / model_name
-                / f"mode={preprocessing_mode}"
-                / f"n_train={n_train}"
-                / "summary.json"
-            )
-            save_summary(summary, summary_path)
-            print(f"\n{model_name}:")
-            print(f"  AUROC:  {summary['mean'].get('auroc', 'N/A')}")
-            print(f"  F1:     {summary['mean'].get('f1', 'N/A')}")
-            print(f"  AU-PRO: {summary['mean'].get('aupro', 'N/A')}")
-            print(f"\n  LaTeX:  {format_latex_row(summary)}")
-        return
-
-    # ── Few-shot study ─────────────────────────────────────────────
-    if benchmark_mode == "fewshot":
-        logger.info("=" * 70)
-        logger.info(
-            "  FEW-SHOT STUDY: dataset=%s  models=%s  levels=%s",
-            dataset_id,
-            models,
-            few_shot_levels,
-        )
-        logger.info("=" * 70)
-
-        results = orchestrate_few_shot(
-            dataset_id=dataset_id,
-            models=models,
-            seeds=seeds,
-            few_shot_sizes=few_shot_levels,
-            preprocessing_mode=preprocessing_mode,
-            datasets_root=datasets_root,
-            splits_root=splits_root,
-            experiments_root=experiments_root,
-            repo_root=str(REPO_ROOT),
-            threshold_strategy=threshold_strategy,
-            threshold_quantile_p=threshold_quantile_p,
-        )
-
-        # Print summary
-        for model_name, by_n in results.items():
-            print(f"\n{'='*60}")
-            print(f"  {model_name} — Few-shot results")
-            print(f"{'='*60}")
-            for n, summary in sorted(by_n.items()):
-                auroc = summary.get("mean", {}).get("auroc", "N/A")
-                f1 = summary.get("mean", {}).get("f1", "N/A")
-                print(f"  n_train={n:>4d}  AUROC={auroc}  F1={f1}")
-        return
-
-    # ── Full benchmark ───────────────────────────────────────────────
-    logger.info("=" * 70)
-    logger.info(
-        "  BENCHMARK RUN [%s]: dataset=%s  models=%s",
-        benchmark_mode.upper(),
-        dataset_id,
-        models,
-    )
-    logger.info(
-        "  seeds=%s  n_train=%d  preprocessing=%s",
-        seeds, n_train, preprocessing_mode,
-    )
-    logger.info(
-        "  threshold=%s(p=%.4f)  experiments_root=%s",
-        threshold_strategy, threshold_quantile_p, experiments_root,
-    )
-    logger.info("=" * 70)
-
-    results_map = orchestrate(
-        dataset_id=dataset_id,
-        models=models,
-        seeds=seeds,
-        n_train=n_train,
-        preprocessing_mode=preprocessing_mode,
-        datasets_root=datasets_root,
-        splits_root=splits_root,
-        experiments_root=experiments_root,
-        repo_root=str(REPO_ROOT),
-        threshold_strategy=threshold_strategy,
-        threshold_quantile_p=threshold_quantile_p,
-    )
-
-    # ── Print summary ────────────────────────────────────────────────
-    print("\n" + "=" * 70)
-    print("  BENCHMARK SUMMARY")
-    print("=" * 70)
-    for model_name, summary in results_map.items():
-        print(f"\n{model_name}:")
-        mean = summary.get("mean", {})
-        std = summary.get("std", {})
-        for key in [
-            "auroc",
-            "average_precision",
-            "precision",
-            "recall",
-            "f1",
-            "aupro",
-            "model_only_latency_ms",
-            "end_to_end_latency_ms",
-            "gpu_peak_memory_mb",
-            "fit_time_s",
-        ]:
-            m = mean.get(key, "N/A")
-            s = std.get(key, "N/A")
-            if m != "N/A":
-                print(f"  {key:30s} {m:.4f} ± {s:.4f}")
-            else:
-                print(f"  {key:30s} N/A")
-
-    print("\n\nLaTeX table rows:")
-    for model_name, summary in results_map.items():
-        if "mean" in summary:
-            print(format_latex_row(summary))
+        if args.validate_only:
+            dataset_dir = check_dataset_location(REPO_ROOT, args.dataset)
+            stats = validate_dataset(dataset_dir, dataset_id=args.dataset)
+            print(json.dumps(stats, indent=2))
+            return 0
+        if args.aggregate_only:
+            results = {
+                n: {
+                    model: aggregate(
+                        settings, args.dataset, model, seeds, n, preprocessing_mode
+                    )
+                    for model in models
+                }
+                for n in n_train_values
+            }
         else:
-            print(f"{model_name} & \\multicolumn{{9}}{{c}}{{FAILED}} \\\\")
+            results = run_benchmark(
+                dataset_id=args.dataset,
+                models=models,
+                seeds=seeds,
+                n_train_values=n_train_values,
+                preprocessing_mode=preprocessing_mode,
+                threshold_strategy=cfg["threshold_strategy"],
+                threshold_quantile_p=cfg["threshold_quantile_p"],
+                settings=settings,
+            )
+    except (
+        DatasetValidationError,
+        FileNotFoundError,
+        GpuBusyError,
+        GpuQueryError,
+        ProvenanceError,
+        RunConflictError,
+        SplitExistsError,
+        ValueError,
+    ) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+
+    for n_train, summaries in results.items():
+        print(f"\n===== {args.dataset}, n_train={n_train} =====")
+        for summary in summaries.values():
+            _print_summary(summary)
+    failed = any("error" in s for group in results.values() for s in group.values())
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

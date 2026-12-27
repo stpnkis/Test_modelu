@@ -27,7 +27,7 @@ export NEW=~/Test_modelu_v2                   # new checkout, must not exist yet
 export BACKUP=/mnt/backup/benchmark_2026      # another disk, if possible
 export MODELS="patchcore rd_plus_plus simplenet anomalydino"   # images and backup
 export METHODS="patchcore rd_plus_plus anomalydino"             # steps 5 to 9
-export BRANCH=simplenet-official              # benchmark-v2 once it has been merged
+export BRANCH=benchmark-v2
 set -o pipefail
 ```
 
@@ -91,8 +91,7 @@ name and does not change the others.
 
 ## 2. New checkout
 
-Clone the branch into a new folder. Do not switch branches in the original checkout. The
-branch has to be on GitHub; if `git clone` does not find it, push it first.
+Clone the branch into a new folder. Do not switch branches in the original checkout.
 
 ```bash
 git clone -b $BRANCH https://github.com/stpnkis/Test_modelu.git "$NEW"

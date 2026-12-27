@@ -1,8 +1,8 @@
 # Changes
 
 Differences between this version and the original one, commit
-`60789545d65cfc14fedf7bcc4e612bedb6d870ad` (branch `velke-zmeny`). The replacement of
-SimpleNet is on the branch `simplenet-official`, everything else on `benchmark-v2`.
+`60789545d65cfc14fedf7bcc4e612bedb6d870ad` (branch `velke-zmeny`). All changes are on the
+branch `benchmark-v2`.
 
 **Nothing has been run on a GPU or with the real datasets yet.** What this means is
 listed under [Not verified](#not-verified).

@@ -1,9 +1,4 @@
-"""
-Aggregation — compute mean ± std across seeds and format for LaTeX.
-
-Reads per-seed results from the experiments directory and produces
-summary tables.
-"""
+"""Mean and standard deviation over seeds, and LaTeX table rows."""
 
 from __future__ import annotations
 
@@ -29,18 +24,14 @@ def _validate_seed_consistency(
     preprocessing_mode: str,
     n_train: int,
 ) -> None:
-    """Validate that all seed results are consistent and match expectations.
+    """Raise ``ValueError`` if the seeds are incomplete or not comparable.
 
-    Guards against stale artifacts, mixed configurations, and incomplete runs.
-
-    Raises:
-        ValueError: If any consistency check fails.
+    All seeds must be present, belong to the same dataset, model, mode and training
+    size, and use the same threshold configuration.
     """
-    # ---- Duplicate seeds in the request itself ----
     if len(expected_seeds) != len(set(expected_seeds)):
         raise ValueError(f"Duplicate seeds in expected list: {expected_seeds}")
 
-    # ---- Exact seed-set match ----
     actual_seeds = set(per_seed_data.keys())
     expected_set = set(expected_seeds)
     if actual_seeds != expected_set:
@@ -56,7 +47,6 @@ def _validate_seed_consistency(
             f"Expected exactly: {sorted(expected_seeds)}"
         )
 
-    # ---- Top-level field consistency across seeds ----
     EXPECTED_FIELDS = {
         "model_name": model_name,
         "dataset_id": dataset_id,
@@ -73,7 +63,6 @@ def _validate_seed_consistency(
                     f"Possible stale artifact at {data.get('timestamp', '?')}."
                 )
 
-    # ---- Threshold config consistency across seeds ----
     threshold_strategies: dict[int, str] = {}
     threshold_quantiles: dict[int, float] = {}
     for seed, data in per_seed_data.items():
@@ -126,17 +115,17 @@ def aggregate_seeds(
     preprocessing_mode: str = "baseline",
     n_train: int = 100,
 ) -> Dict[str, Any]:
-    """Aggregate results across seeds for a single model+dataset.
+    """Aggregate the results of all seeds of one model and dataset.
 
     Returns:
-        Dictionary with ``mean``, ``std``, and ``per_seed`` sub-dicts.
+        Dictionary with ``mean``, ``std`` (sample standard deviation) and
+        ``per_seed``.
     """
     experiments_root = Path(experiments_root)
     per_seed_data = {}
     values_by_key: Dict[str, List[float]] = {k: [] for k in AGGREGATE_KEYS}
 
     for seed in seeds:
-        # Try new layout first, then fallback to legacy
         results_path = (
             experiments_root
             / dataset_id
@@ -147,7 +136,7 @@ def aggregate_seeds(
             / "results.json"
         )
         if not results_path.exists():
-            # Legacy fallback
+            # Older results have no mode and n_train directories
             results_path = (
                 experiments_root / dataset_id / model_name / str(seed) / "results.json"
             )
@@ -163,7 +152,6 @@ def aggregate_seeds(
 
         per_seed_data[seed] = data
 
-    # ---- Validate consistency before aggregating ----
     _validate_seed_consistency(
         per_seed_data,
         expected_seeds=seeds,
@@ -174,7 +162,6 @@ def aggregate_seeds(
     )
 
     for seed, data in per_seed_data.items():
-        # Collect numeric metric values
         metrics = data.get("metrics", {})
         runtime = data.get("runtime", {})
         merged = {**metrics, **runtime}
@@ -184,7 +171,7 @@ def aggregate_seeds(
             if val is not None and val != "N/A":
                 values_by_key[key].append(float(val))
 
-    # Handle AU-PRO separately (may be N/A)
+    # AU-PRO is "N/A" for models without anomaly maps
     aupro_values = []
     aupro_reason = None
     for data in per_seed_data.values():
@@ -194,7 +181,6 @@ def aggregate_seeds(
         else:
             aupro_reason = data.get("metrics", {}).get("aupro_reason", "N/A")
 
-    # Compute mean ± std
     summary: Dict[str, Any] = {
         "dataset_id": dataset_id,
         "model_name": model_name,
@@ -219,7 +205,6 @@ def aggregate_seeds(
             summary["mean"][key] = "N/A"
             summary["std"][key] = "N/A"
 
-    # AU-PRO
     if aupro_values:
         summary["mean"]["aupro"] = round(float(np.mean(aupro_values)), 4)
         summary["std"]["aupro"] = (
@@ -241,7 +226,8 @@ def aggregate_seeds(
 def format_latex_row(summary: Dict[str, Any]) -> str:
     """Format a summary as a LaTeX table row.
 
-    Format: ``model & AUROC & AP & AU-PRO & Prec & Rec & F1 & latency \\\\``
+    Columns: model, AUROC, AP, AU-PRO, precision, recall, F1, model-only latency,
+    end-to-end latency, peak GPU memory.
     """
 
     def _fmt(key: str) -> str:
@@ -270,7 +256,7 @@ def save_summary(
     summary: Dict[str, Any],
     output_path: str | Path,
 ) -> None:
-    """Save aggregated summary to JSON."""
+    """Write a summary to JSON."""
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w") as f:

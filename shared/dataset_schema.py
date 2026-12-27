@@ -17,7 +17,7 @@ IMAGE_EXTENSIONS: Set[str] = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
 
 
 class DatasetValidationError(Exception):
-    """Raised when the dataset fails validation."""
+    """The dataset does not have the expected structure."""
 
 
 def _list_images(directory: Path) -> List[Path]:
@@ -30,28 +30,23 @@ def _list_images(directory: Path) -> List[Path]:
 
 
 def validate_dataset(dataset_dir: str | Path, dataset_id: str | None = None) -> dict:
-    """Validate a dataset directory and return summary stats.
+    """Validate a dataset and return its image counts.
 
-    Supports two layouts:
-    - Standard: ``ok/``, ``nok/``, optionally ``masks/``
-    - MVTec AD 2 (``fixed_official``): ``train/good/``, ``validation/good/``,
-      ``test_public/good/``, ``test_public/bad/``
+    Two layouts are supported:
+
+    - ``ok/``, ``nok/`` and optionally ``masks/``
+    - MVTec AD 2: ``train/good/``, ``validation/good/``, ``test_public/good/``,
+      ``test_public/bad/`` and optionally ``test_public/ground_truth/bad/``
 
     Args:
-        dataset_dir: Path to ``datasets/<dataset_id>/`` (or resolved subdir).
-        dataset_id:  Optional dataset ID to look up the split policy for
-                     choosing the validation layout.
-
-    Returns:
-        Dictionary with keys ``ok_count``, ``nok_count``, ``mask_count``,
-        ``has_masks``.
+        dataset_dir: ``datasets/<dataset_id>/``.
+        dataset_id:  Selects the layout from the registry.
 
     Raises:
-        DatasetValidationError: with a clear, actionable message.
+        DatasetValidationError: With a description of all problems found.
     """
     root = Path(dataset_dir).resolve()
 
-    # Detect layout from registry if available
     split_policy = None
     if dataset_id:
         try:
@@ -71,7 +66,7 @@ def validate_dataset(dataset_dir: str | Path, dataset_id: str | None = None) -> 
 
 
 def _validate_fixed_official(root: Path) -> dict:
-    """Validate MVTec AD 2 layout: train/good, validation/good, test_public/."""
+    """Validate the MVTec AD 2 layout."""
     errors: List[str] = []
 
     if not root.is_dir():
@@ -133,11 +128,10 @@ def _validate_fixed_official(root: Path) -> dict:
 
 
 def _validate_standard(root: Path) -> dict:
-    """Validate standard ok/nok layout."""
+    """Validate the flat ok/nok layout."""
     root = Path(root).resolve()
     errors: List[str] = []
 
-    # ── Existence checks ─────────────────────────────────────────────
     ok_dir = root / "ok"
     nok_dir = root / "nok"
     masks_dir = root / "masks"
@@ -162,7 +156,6 @@ def _validate_standard(root: Path) -> dict:
     if errors:
         raise DatasetValidationError("\n".join(errors))
 
-    # ── File counts ──────────────────────────────────────────────────
     ok_images = _list_images(ok_dir)
     nok_images = _list_images(nok_dir)
 
@@ -177,7 +170,6 @@ def _validate_standard(root: Path) -> dict:
             f"  → Place at least one defective image with extension {IMAGE_EXTENSIONS}."
         )
 
-    # ── Extension consistency ────────────────────────────────────────
     all_images = ok_images + nok_images
     non_image_files = [
         f
@@ -191,7 +183,6 @@ def _validate_standard(root: Path) -> dict:
             f"  → Remove them or convert to a supported format {IMAGE_EXTENSIONS}."
         )
 
-    # ── Mask correspondence ──────────────────────────────────────────
     has_masks = masks_dir.is_dir()
     mask_count = 0
     if has_masks:

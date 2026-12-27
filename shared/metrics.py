@@ -1,13 +1,11 @@
 """
-Metrics — image-level and pixel-level evaluation.
+Image-level and pixel-level metrics.
 
-Image-level:
-    AUROC, Average Precision (AU-PR), Precision, Recall, F1
+Image level: AUROC, average precision (AU-PR), precision, recall, F1.
 
-Pixel-level:
-    AU-PRO (integrated up to FPR = 0.3)
-    Reported only when the model produces anomaly maps AND the dataset
-    has ground-truth masks.  Otherwise ``N/A`` with a reason.
+Pixel level: AU-PRO up to FPR = 0.3, if the model produces anomaly maps and the
+dataset has masks. The benchmark passes only NOK images, so false positives on
+OK images do not influence AU-PRO.
 """
 
 from __future__ import annotations
@@ -36,21 +34,16 @@ def compute_image_metrics(
     scores: np.ndarray | List[float],
     threshold: float,
 ) -> Dict[str, Any]:
-    """Compute image-level classification metrics.
+    """Compute image-level metrics, rounded to four decimals.
 
     Args:
-        labels:    Ground-truth binary labels (0=normal, 1=anomalous).
+        labels:    Labels (0 = normal, 1 = anomalous).
         scores:    Anomaly scores (higher = more anomalous).
-        threshold: Decision threshold derived from val/ok.
-
-    Returns:
-        Dictionary with ``auroc``, ``precision``, ``recall``, ``f1``,
-        ``threshold``, and count fields.
+        threshold: Decision threshold from val/ok.
     """
     labels = np.asarray(labels, dtype=int)
     scores = np.asarray(scores, dtype=float)
 
-    # Guard: AUROC requires both classes to be present in the test set.
     unique_labels = set(labels.tolist())
     if unique_labels != {0, 1}:
         raise ValueError(
@@ -84,13 +77,9 @@ def _compute_pro_curve(
     masks: List[np.ndarray],
     num_thresholds: int = 300,
 ) -> tuple:
-    """Compute the per-region overlap (PRO) curve.
+    """Return false positive rate and per-region overlap for all thresholds.
 
-    For each threshold, compute the mean TPR per connected component
-    (per-region overlap) and the overall FPR.
-
-    Returns:
-        (fpr_array, pro_array) — arrays of shape ``(num_thresholds,)``.
+    The overlap is averaged over the connected components of the masks.
     """
     from scipy import ndimage
 
@@ -108,13 +97,11 @@ def _compute_pro_curve(
             binary_pred = (amap >= t).astype(int)
             binary_mask = (mask > 0).astype(int)
 
-            # FPR: false positive pixels / total normal pixels
             normal_pixels = (binary_mask == 0).sum()
             if normal_pixels > 0:
                 fp = ((binary_pred == 1) & (binary_mask == 0)).sum()
                 fpr_per_image.append(fp / normal_pixels)
 
-            # Per-region overlap
             labeled, num_components = ndimage.label(binary_mask)
             for comp_idx in range(1, num_components + 1):
                 region = labeled == comp_idx
@@ -134,11 +121,9 @@ def compute_aupro(
     masks: Optional[List[np.ndarray]],
     fpr_limit: float = 0.3,
 ) -> Dict[str, Any]:
-    """Compute AU-PRO integrated up to *fpr_limit*.
+    """Compute AU-PRO up to *fpr_limit*, normalized to 1.0 for a perfect result.
 
-    Returns:
-        Dictionary with ``aupro`` (float or ``"N/A"``) and ``aupro_reason``
-        if not available.
+    Returns ``"N/A"`` and ``aupro_reason`` if it cannot be computed.
     """
     if anomaly_maps is None or masks is None:
         return {
@@ -160,7 +145,6 @@ def compute_aupro(
             ),
         }
 
-    # Validate shapes match between anomaly maps and masks
     for i, (amap, mask) in enumerate(zip(anomaly_maps, masks)):
         if amap.shape != mask.shape:
             raise RuntimeError(
@@ -172,12 +156,10 @@ def compute_aupro(
 
     fpr, pro = _compute_pro_curve(anomaly_maps, masks)
 
-    # Sort by FPR ascending
     order = np.argsort(fpr)
     fpr = fpr[order]
     pro = pro[order]
 
-    # Clip to fpr_limit
     valid = fpr <= fpr_limit
     if valid.sum() < 2:
         return {
@@ -188,7 +170,6 @@ def compute_aupro(
     fpr_clipped = fpr[valid]
     pro_clipped = pro[valid]
 
-    # Normalize so that perfect = 1.0
     aupro_raw = float(auc(fpr_clipped, pro_clipped))
     aupro_normalized = aupro_raw / fpr_limit
 

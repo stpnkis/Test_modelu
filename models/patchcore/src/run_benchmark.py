@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """
-PatchCore — Benchmark adapter.
+PatchCore: train and evaluate one split (runs inside the container).
 
-Unified entry point invoked by the orchestrator inside the Docker container.
+anomalib builds the memory bank (``Engine.fit``). Validation and test images are
+scored directly with the resulting torch model, so exactly the images of the
+split are used and anomalib cannot divide them again.
 
-CRITICAL DESIGN DECISIONS:
-1. Anomalib's Folder datamodule is used ONLY for engine.fit() (memory bank
-   building).  Even there, val_split_mode is forced to "same_as_test" and
-   test_split_mode to "from_dir" so that anomalib's internal
-   _create_val_split / _create_test_split never randomly resplit our data.
-2. For val/ok threshold scoring and test set evaluation we bypass the
-   anomalib datamodule entirely.  Explicit BenchmarkImageDataset +
-   DataLoader instances guarantee that exactly the files defined by the
-   split manager are scored — no hidden halving, no anomaly contamination
-   of the threshold, no library side effects.
-3. Shared transforms are used everywhere to prevent double preprocessing.
+``Engine.fit`` also runs a validation pass over the test set. It happens after the
+memory bank is finished and does not influence the scores, but it is part of the
+measured fit time.
 """
 
 from __future__ import annotations
@@ -50,7 +44,6 @@ from shared.detector_io import save_detector
 from shared.split_manager import get_split_dir, load_split_manifest
 from shared.dataset_schema import IMAGE_EXTENSIONS
 
-# Anomalib is used ONLY for PatchCore model definition + Engine.fit()
 from anomalib.data import Folder
 from anomalib.models import Patchcore
 from anomalib.engine import Engine
@@ -58,11 +51,8 @@ from anomalib.engine import Engine
 logger = logging.getLogger(__name__)
 
 
-# ── Dataset for shared transforms ────────────────────────────────────────────
-
-
 class BenchmarkImageDataset(Dataset):
-    """Load images with the shared transform. Returns (tensor, label, path)."""
+    """Images of a directory in sorted order: (tensor, label, path)."""
 
     def __init__(self, directory: Path, transform, label: int):
         self.items = sorted(
@@ -82,9 +72,6 @@ class BenchmarkImageDataset(Dataset):
         return tensor, self.label, str(self.items[idx])
 
 
-# ── Helpers ──────────────────────────────────────────────────────────────────
-
-
 def _to_numpy(tensor_or_array) -> np.ndarray:
     if hasattr(tensor_or_array, "cpu"):
         return tensor_or_array.cpu().numpy().flatten()
@@ -97,17 +84,12 @@ def _score_dataset(
     device: torch.device,
     batch_size: int = 32,
 ) -> tuple[list[float], list[int], list[str]]:
-    """Run model inference on *dataset* and collect scores, labels, paths.
-
-    This function is the ONLY scoring path used for val and test.
-    It bypasses anomalib's datamodule / engine.predict entirely,
-    guaranteeing that exactly the provided dataset is scored.
-    """
+    """Return scores, labels and paths of all images in *dataset*."""
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=False,
-        num_workers=0,  # safest in Docker; avoids worker spawn issues
+        num_workers=0,
         pin_memory=False,
     )
     all_scores: list[float] = []
@@ -119,7 +101,6 @@ def _score_dataset(
         for tensors, labels, paths in loader:
             tensors = tensors.to(device)
             output = model(tensors)
-            # PatchCore returns dict {"anomaly_map": ..., "pred_score": ...}
             if isinstance(output, dict):
                 scores = output["pred_score"]
             else:
@@ -156,7 +137,6 @@ def main() -> None:
     set_seed(args.seed)
     image_size = get_image_size(args.preprocessing_mode)
 
-    # ── Validate threshold config ────────────────────────────────────
     logger.info(
         "Threshold config: strategy=%s  quantile_p=%s",
         args.threshold_strategy,
@@ -181,7 +161,6 @@ def main() -> None:
     test_ok_dir = split_dir / "test" / "ok"
     test_nok_dir = split_dir / "test" / "nok"
 
-    # ── Verify split directories ─────────────────────────────────────
     for name, d in [
         ("train/ok", train_ok_dir),
         ("val/ok", val_ok_dir),
@@ -190,12 +169,11 @@ def main() -> None:
     ]:
         assert d.is_dir(), f"Split directory missing: {d}"
 
-    # ── Build shared transforms ──────────────────────────────────────
     transform = build_transforms(args.preprocessing_mode)
     validate_transform_pipeline(transform)
     log_transform_pipeline(transform, "patchcore")
 
-    # ── Count files per split (ground truth from filesystem) ─────────
+    # ── Compare the files with the manifest ──────────────────────────
     n_train_ok_actual = len(BenchmarkImageDataset(train_ok_dir, transform, 0))
     n_val_ok_actual = len(BenchmarkImageDataset(val_ok_dir, transform, 0))
     n_test_ok_actual = len(BenchmarkImageDataset(test_ok_dir, transform, 0))
@@ -211,7 +189,6 @@ def main() -> None:
         n_test_ok_actual + n_test_nok_actual,
     )
 
-    # Cross-check with manifest
     mc = manifest["counts"]
     if n_train_ok_actual != mc["train_ok"]:
         logger.warning(
@@ -238,17 +215,10 @@ def main() -> None:
             mc["test_nok"],
         )
 
-    # ══════════════════════════════════════════════════════════════════
-    # PHASE 1: Train PatchCore via anomalib Engine.fit()
-    # ══════════════════════════════════════════════════════════════════
-    # Anomalib's Folder datamodule is used ONLY here.
-    # val_split_mode="same_as_test" prevents random resplitting.
-    # test_split_mode="from_dir" keeps normal_test_dir images in test.
-    # Neither val nor test data is used by PatchCore during fit
-    # (num_sanity_val_steps=0, max_epochs=1).
+    # ── Build the memory bank with anomalib ──────────────────────────
+    # The split modes prevent anomalib from dividing the images again.
     logger.info("Training PatchCore via anomalib ...")
 
-    # Re-seed before anomalib to ensure deterministic data loading
     set_seed(args.seed)
     fit_start = time.perf_counter()
 
@@ -270,11 +240,10 @@ def main() -> None:
             eval_transform=transform,
             train_batch_size=32,
             eval_batch_size=32,
-            # CRITICAL: disable internal val/test resplitting
             val_split_mode="same_as_test",
-            val_split_ratio=0.5,  # irrelevant with same_as_test but explicit
+            val_split_ratio=0.5,  # not used with same_as_test
             test_split_mode="from_dir",
-            test_split_ratio=0.2,  # irrelevant with from_dir but explicit
+            test_split_ratio=0.2,  # not used with from_dir
         )
         logger.info(
             "Anomalib Folder: val_split_mode=same_as_test, "
@@ -312,13 +281,10 @@ def main() -> None:
     engine.fit(model=model, datamodule=datamodule)
     fit_time = time.perf_counter() - fit_start
 
-    # ══════════════════════════════════════════════════════════════════
-    # PHASE 2: Score val/ok for threshold (bypass anomalib datamodule)
-    # ══════════════════════════════════════════════════════════════════
+    # ── Threshold from val/ok ────────────────────────────────────────
     logger.info("Scoring val/ok for threshold (direct inference, no anomalib DM) ...")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # Access the underlying torch model from the Lightning module
     patchcore_torch = model.model.to(device)
     patchcore_torch.eval()
 
@@ -337,7 +303,6 @@ def main() -> None:
         batch_size=32,
     )
 
-    # Sanity: all val labels must be 0 (normal)
     assert all(lbl == 0 for lbl in val_labels), (
         "BUG: val/ok dataset contains non-normal labels — threshold would be contaminated."
     )
@@ -355,9 +320,7 @@ def main() -> None:
         quantile_p=args.threshold_quantile_p,
     )
 
-    # ══════════════════════════════════════════════════════════════════
-    # PHASE 3: Score test set (bypass anomalib datamodule)
-    # ══════════════════════════════════════════════════════════════════
+    # ── Test set ─────────────────────────────────────────────────────
     logger.info("Scoring test set (direct inference, no anomalib DM) ...")
 
     test_ok_dataset = BenchmarkImageDataset(test_ok_dir, transform, label=0)
@@ -390,11 +353,10 @@ def main() -> None:
     # ── Metrics ──────────────────────────────────────────────────────
     metrics = compute_image_metrics(all_labels, all_scores, threshold)
 
-    # AU-PRO: PatchCore (via our direct inference) doesn't use anomaly maps
+    # The anomaly maps of PatchCore are not evaluated
     aupro_result = compute_aupro(None, None)
     metrics.update(aupro_result)
 
-    # Add protocol metadata
     metrics["n_val_ok_for_threshold"] = len(val_scores)
     metrics["anomalib_internal_split_disabled"] = True
 
@@ -405,7 +367,6 @@ def main() -> None:
     sample_img = Image.open(sample_path).convert("RGB")
     sample_tensor = transform(sample_img).unsqueeze(0)
 
-    # Model-only: forward pass through torch model
     def model_only_fn():
         with torch.no_grad():
             patchcore_torch(sample_tensor.to(device))
@@ -460,7 +421,6 @@ def main() -> None:
         n_train=args.n_train,
     )
 
-    # Save per-image predictions CSV for auditability
     preds = [int(s >= threshold) for s in all_scores]
     if len(all_paths) == len(all_scores):
         save_predictions_csv(
@@ -487,8 +447,7 @@ def main() -> None:
         metrics["n_test_nok"],
     )
 
-    # Everything above is unchanged; the detector is stored for the separate
-    # profiling step (shared/profile_detector.py).
+    # Input of the separate profiling step (shared/profile_detector.py)
     save_detector(
         experiments_root=args.experiments_root,
         dataset_id=args.dataset_id,

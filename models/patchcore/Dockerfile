@@ -1,44 +1,32 @@
-# =============================================================================
-# PatchCore Anomaly Detection - Docker Image
-# =============================================================================
-# Base:    pytorch/pytorch:2.1.0-cuda11.8-cudnn8-runtime
-#          → Python 3.10, torch==2.1.0, torchvision==0.16.0, CUDA 11.8
-# Tested:  NVIDIA GTX 1080, driver ≥ 520, host CUDA ≥ 11.8
+# PatchCore image: Python 3.10, PyTorch 2.1.0, CUDA 11.8
 #
-# Reproduce on a new machine:
-#   docker context use default          # must NOT use Docker Desktop context
-#   docker compose build
-#   docker compose run --rm patchcore python src/run_benchmark.py
-# =============================================================================
+# Do not rebuild an image that was used for published results: indirect
+# dependencies are not pinned and may change.
+#
+# Build:  docker compose -f models/patchcore/docker-compose.yml build
 
-# --platform locks the image to amd64 — avoids accidental arm64 pulls on
-# Apple Silicon or multi-arch hosts where the CUDA image may not exist.
 FROM --platform=linux/amd64 pytorch/pytorch:2.1.0-cuda11.8-cudnn8-runtime
 
-# Flush Python output immediately (no buffering) — cleaner container logs
 ENV PYTHONUNBUFFERED=1
-# Prevent .pyc files cluttering the image layers
 ENV PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
 
-# System dependencies required by OpenCV and anomalib visualisations
+# System libraries for image processing
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     libgl1-mesa-glx \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Pin pip itself so the resolver behaves identically across machines
+# A fixed pip version resolves dependencies identically on every machine
 RUN pip install --no-cache-dir "pip==24.3.1"
 
-# Install Python dependencies before copying source (Docker layer cache:
-# requirements rarely change, code changes often → faster rebuilds)
+# Dependencies are a separate layer, so code changes do not reinstall them
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy project source code (live-edited via docker-compose volume mount)
+# docker-compose.yml mounts the current source code over this copy
 COPY src/ src/
 
-# Default: open a bash shell; override with `docker compose run patchcore python ...`
 CMD ["bash"]

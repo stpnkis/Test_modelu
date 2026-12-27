@@ -1,47 +1,19 @@
 """
-SimpleNet Training Script — Production
-========================================
+SimpleNet: feature extractor, adaptor, discriminator and training.
 
-Trains a SimpleNet anomaly-detection model (CVPR 2023, Liu et al.) with
-zero user interaction beyond providing a folder of OK images.
+Based on SimpleNet (Liu et al., CVPR 2023). A frozen WideResNet-50-2 provides patch
+features of layer2 and layer3. An adaptor (two-layer MLP) projects them, Gaussian
+noise added to the projected features creates synthetic anomalies, and a small
+discriminator learns to separate both.
 
-How SimpleNet works:
-  1. A pretrained CNN backbone extracts patch-level features (frozen).
-  2. A two-layer MLP adaptor maps features to a compact embedding space.
-  3. Gaussian noise is added to adapted features to create synthetic anomalies.
-  4. A lightweight discriminator (BCE) learns to separate normal vs. synthetic.
-  5. At inference, per-patch discriminator scores are aggregated to image-level.
+This is a reimplementation that differs from the published method:
 
-Architecture:
-  - Backbone:        wide_resnet50_2 (pretrained ImageNet, frozen)
-  - Feature layers:  layer2 (512ch) + layer3 (1024ch) → 1536ch concat
-  - Adaptor:         Linear(1536→512) → BN → LeakyReLU(0.2) ×2
-  - Discriminator:   Linear(512→256)  → BN → LeakyReLU(0.2) → Linear(256→1)
+* binary cross-entropy instead of the truncated L1 loss,
+* two-layer adaptor with BatchNorm instead of one linear layer,
+* separate optimizer steps for discriminator and adaptor,
+* image score 0.7 × maximum + 0.3 × mean instead of the maximum.
 
-Training — critical implementation details that prevent collapse (ln(4)≈1.3863):
-  1. Two SEPARATE optimizer.step() calls per iteration
-  2. .detach() on adapted features before feeding to discriminator in Step 1
-  3. BCE labels: real features → 0, noise-perturbed features → 1
-  4. Noise injected into adapted feature space, NOT pixel space
-  5. Anomaly score orientation: higher score = more anomalous
-
-Optimizer setup (separate LRs recommended):
-  - Adaptor:       Adam lr=2e-4, weight_decay=1e-5
-  - Discriminator:  Adam lr=1e-4 (half of adaptor), weight_decay=1e-5
-  - Rationale: The adaptor-discriminator pair has adversarial dynamics.
-    If the discriminator learns too fast, the adaptor gets vanishing
-    gradients. The 2:1 LR ratio keeps useful gradients for both.
-  - CosineAnnealingLR on both for smooth decay.
-
-Augmentation strategy for unknown products:
-  Set n_augment_passes > 1 to enrich the feature bank with augmented
-  images. Safe augmentations: flips, small rotation (±10°), mild
-  color jitter.  These simulate normal variation (orientation, lighting)
-  without creating artificial anomalies.
-  Recommended: n_augment_passes=3 for production, =1 for experiments.
-
-Checkpoint format (.pth):
-  { adaptor_state_dict, discriminator_state_dict, config }
+Checkpoint: ``{adaptor_state_dict, discriminator_state_dict, config}``
 """
 
 import logging
@@ -57,26 +29,20 @@ from torchvision import models, transforms
 
 logger = logging.getLogger(__name__)
 
-# Common image file extensions (consistent with shared/dataset_schema)
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif"}
 
-# ImageNet normalisation constants
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
 
-# Minimum number of OK training images for reliable results.
-# Below this threshold, the feature bank is too small for the
-# discriminator to learn a meaningful normal/anomaly boundary.
+# Default for standalone use; the benchmark allows any number.
 MIN_TRAIN_IMAGES = 50
 
 
-# ---------------------------------------------------------------------------
-# Dataset helpers
-# ---------------------------------------------------------------------------
+# ── Dataset helpers ──────────────────────────────────────────────────────────
 
 
 class ImageFolderSimple(Dataset):
-    """Load images from a flat directory (no labels)."""
+    """Images of a directory in sorted order, without labels."""
 
     def __init__(
         self, root: str | Path, transform: transforms.Compose | None = None
@@ -99,7 +65,7 @@ class ImageFolderSimple(Dataset):
 
 
 def make_transform(image_size: int) -> transforms.Compose:
-    """Standard ImageNet-compatible preprocessing transform (deterministic)."""
+    """Default transform for standalone use; the benchmark passes its own."""
     return transforms.Compose(
         [
             transforms.Resize((image_size, image_size)),
@@ -110,16 +76,7 @@ def make_transform(image_size: int) -> transforms.Compose:
 
 
 def make_augment_transform(image_size: int) -> transforms.Compose:
-    """Augmented transform for feature bank enrichment.
-
-    Safe augmentations for industrial anomaly detection:
-      - Horizontal/vertical flips  (parts viewed from any orientation)
-      - Small rotation (±10°)      (alignment variation between captures)
-      - Mild color jitter           (lighting variation)
-
-    NOT included (would create artificial anomaly-like artifacts):
-      - Cutout, random erasing, heavy crop, perspective distortion
-    """
+    """Random flips, small rotations and color jitter (standalone use only)."""
     return transforms.Compose(
         [
             transforms.Resize((image_size, image_size)),
@@ -133,18 +90,14 @@ def make_augment_transform(image_size: int) -> transforms.Compose:
     )
 
 
-# ---------------------------------------------------------------------------
-# Feature Extractor (frozen backbone)
-# ---------------------------------------------------------------------------
+# ── Feature Extractor (frozen backbone) ──────────────────────────────────────
 
 
 class FeatureExtractor(nn.Module):
-    """Extract intermediate features from a pretrained backbone via hooks.
+    """Concatenate features of several layers of a frozen backbone.
 
-    For WideResNet-50-2 with input 256 × 256:
-      - layer2 → [B, 512, 32, 32]
-      - layer3 → [B, 1024, 16, 16]
-    After bilinear upsampling of layer3 and concatenation → [B, 1536, 32, 32].
+    Smaller feature maps are upsampled to the largest one. For 224 px images and
+    layer2 + layer3 the result is ``[B, 1536, 28, 28]``.
     """
 
     def __init__(
@@ -166,7 +119,7 @@ class FeatureExtractor(nn.Module):
             layer.register_forward_hook(self._make_hook(name))
 
     def _make_hook(self, name: str):
-        """Return a forward-hook that stores the layer output."""
+        """Return a forward hook that stores the output of a layer."""
 
         def hook(_module, _input, output):
             self._features[name] = output
@@ -175,25 +128,16 @@ class FeatureExtractor(nn.Module):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Extract and concatenate multi-scale features.
-
-        Args:
-            x: Input images [B, 3, H, W].
-
-        Returns:
-            Concatenated patch features [B, C_total, H_feat, W_feat].
-        """
+        """Return features ``[B, C, H, W]`` for images ``[B, 3, H, W]``."""
         self._features.clear()
         self.backbone(x)
 
-        # Determine target spatial size (largest among selected layers)
         target_size: tuple[int, int] | None = None
         for name in self.layers:
             h, w = self._features[name].shape[2:]
             if target_size is None or h * w > target_size[0] * target_size[1]:
                 target_size = (h, w)
 
-        # Upsample all features to target size and concatenate
         aligned: list[torch.Tensor] = []
         for name in self.layers:
             feat = self._features[name]
@@ -206,21 +150,17 @@ class FeatureExtractor(nn.Module):
                 )
             aligned.append(feat)
 
-        return torch.cat(aligned, dim=1)  # [B, C_total, H_feat, W_feat]
+        return torch.cat(aligned, dim=1)
 
 
-# ---------------------------------------------------------------------------
-# SimpleNet components
-# ---------------------------------------------------------------------------
+# ── SimpleNet components ─────────────────────────────────────────────────────
 
 
 class Adaptor(nn.Module):
-    """Two-layer feature adaptor (matches SimpleNet paper architecture).
+    """Two-layer MLP that projects patch features.
 
-    Projects backbone patch features into a compact embedding space.
-    BatchNorm after each linear layer controls feature scale so that
-    a fixed noise_std produces consistent perturbations regardless
-    of adaptor weight magnitude.
+    BatchNorm fixes the scale of the output, so the noise level has the same
+    meaning for all datasets.
     """
 
     def __init__(self, in_dim: int, out_dim: int = 512) -> None:
@@ -239,7 +179,7 @@ class Adaptor(nn.Module):
 
 
 class Discriminator(nn.Module):
-    """Anomaly discriminator: outputs a raw logit per patch feature."""
+    """Return one logit per patch; higher means more anomalous."""
 
     def __init__(self, in_dim: int = 512, hidden_dim: int = 256) -> None:
         super().__init__()
@@ -251,12 +191,10 @@ class Discriminator(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)  # raw logits [N, 1]
+        return self.net(x)
 
 
-# ---------------------------------------------------------------------------
-# Feature bank extraction
-# ---------------------------------------------------------------------------
+# ── Feature bank extraction ──────────────────────────────────────────────────
 
 
 def _extract_features(
@@ -264,11 +202,7 @@ def _extract_features(
     dataloader: DataLoader,
     device: torch.device,
 ) -> tuple[torch.Tensor, int, int]:
-    """Extract patch features from a dataloader.
-
-    Returns:
-        (features_tensor [N_patches, C], feat_h, feat_w)
-    """
+    """Return all patch features ``[N, C]`` and the size of the feature map."""
     all_features: list[torch.Tensor] = []
     feat_h = feat_w = 0
 
@@ -293,26 +227,23 @@ def build_feature_bank(
     n_augment_passes: int = 1,
     benchmark_transform=None,
 ) -> tuple[torch.Tensor, int, int, int]:
-    """Build the feature bank with optional augmentation passes.
+    """Extract the patch features of all training images.
 
     Args:
-        train_dir:         Path to train/good/ directory.
-        extractor:         Frozen FeatureExtractor.
-        device:            Torch device.
-        image_size:        Image resize target.
-        batch_size:        Batch size for feature extraction.
-        n_augment_passes:  Total passes (1 = base only, >1 = base + augmented).
-                           Ignored in benchmark mode (benchmark_transform set).
-        benchmark_transform: If set, use this transform exclusively (no local
-                           transforms, no augmentation). For benchmark mode.
+        train_dir:         Directory with training images.
+        extractor:         Frozen feature extractor.
+        device:            Device for the extraction.
+        image_size:        Image size of the default transform.
+        batch_size:        Batch size for the extraction.
+        n_augment_passes:  1 = original images only, more = additional passes with
+                           augmentation. Always 1 with a benchmark transform.
+        benchmark_transform: Transform of the benchmark, replaces the default.
 
     Returns:
-        (feature_bank, feat_h, feat_w, in_channels)
+        ``(feature_bank, feat_h, feat_w, in_channels)``
     """
-    # --- Base pass (deterministic, no augmentation) ---
     if benchmark_transform is not None:
         base_transform = benchmark_transform
-        # In benchmark mode, disable augmentation
         n_augment_passes = 1
     else:
         base_transform = make_transform(image_size)
@@ -332,7 +263,6 @@ def build_feature_bank(
     all_banks = [features]
     logger.info(f"  Base pass: {features.shape[0]:,} patches (dim={features.shape[1]})")
 
-    # --- Additional augmented passes ---
     if n_augment_passes > 1:
         aug_transform = make_augment_transform(image_size)
         for pass_idx in range(n_augment_passes - 1):
@@ -355,9 +285,7 @@ def build_feature_bank(
     return feature_bank, feat_h, feat_w, in_channels
 
 
-# ---------------------------------------------------------------------------
-# Training function
-# ---------------------------------------------------------------------------
+# ── Training function ────────────────────────────────────────────────────────
 
 
 def train_simplenet(
@@ -377,47 +305,30 @@ def train_simplenet(
     min_train_images: int = 50,
     benchmark_transform=None,
 ) -> str:
-    """
-    Train SimpleNet on a prepared dataset split.
+    """Train SimpleNet and return the path of the best checkpoint.
 
-    Two-step training loop (CRITICAL for stability — prevents ln(4) collapse):
+    Each batch updates the discriminator and the adaptor separately:
 
-      Step 1 — Discriminator update:
-        adapted = adaptor(features).detach()   ← .detach() is critical
-        anomaly = adapted + gaussian_noise
-        loss_d = BCE(disc(adapted), 0) + BCE(disc(anomaly), 1)
-        Only discriminator weights are updated.
-
-      Step 2 — Adaptor update:
-        adapted_fresh = adaptor(features)      ← fresh pass, NO detach
-        loss_a = BCE(disc(adapted_fresh), 0)
-        Only adaptor weights are updated.
-
-    The .detach() in Step 1 decouples the two optimisation targets:
-    the discriminator learns the real/fake boundary on frozen features,
-    while the adaptor learns to project normal features into the region
-    the discriminator considers "normal".
+    1. Discriminator: adapted features have label 0, the same features with noise
+       label 1. ``detach`` keeps this loss away from the adaptor.
+    2. Adaptor: a fresh forward pass with label 0.
 
     Args:
-        split_dir:          Path to split (must contain train/good/).
-        output_dir:         Where to save model checkpoints.
-        image_size:         Resize target (square).
-        backbone:           Torchvision backbone name.
-        batch_size:         Batch size for backbone feature extraction.
-        epochs:             Maximum training epochs.
-        lr:                 Adaptor learning rate (Adam).
-        disc_lr:            Discriminator learning rate (Adam), typically lr/2.
-        noise_std:          Gaussian noise std for synthetic anomalies.
-                            Applied to adapted features (after BN, so features
-                            have ~unit scale; 0.015 is ~1.5% perturbation/dim).
-        adaptor_dim:        Output dimension of the 2-layer adaptor MLP.
-        weight_decay:       L2 regularization for both optimizers.
-        patience:           Early stopping patience (epochs w/o improvement).
-        n_augment_passes:   Feature extraction passes (1=base, >1=+augmented).
-        min_train_images:   Minimum OK images required (ValueError if fewer).
-
-    Returns:
-        Path to the best model checkpoint (.pth file).
+        split_dir:          Split directory with ``train/ok/`` (or ``train/good/``).
+        output_dir:         Directory for the checkpoints.
+        image_size:         Image size of the default transform.
+        backbone:           Name of the torchvision backbone.
+        batch_size:         Batch size for the feature extraction.
+        epochs:             Maximum number of epochs.
+        lr:                 Learning rate of the adaptor.
+        disc_lr:            Learning rate of the discriminator.
+        noise_std:          Standard deviation of the noise on adapted features.
+        adaptor_dim:        Output dimension of the adaptor.
+        weight_decay:       Weight decay of both optimizers.
+        patience:           Epochs without improvement before stopping.
+        n_augment_passes:   See ``build_feature_bank``.
+        min_train_images:   Minimum number of training images.
+        benchmark_transform: Transform of the benchmark, replaces the default.
     """
     split_dir = Path(split_dir)
     output_dir = Path(output_dir)
@@ -429,10 +340,6 @@ def train_simplenet(
         f"device={device}"
     )
 
-    # ------------------------------------------------------------------
-    # Guard: minimum training images
-    # ------------------------------------------------------------------
-    # Support both new (ok/) and legacy (good/) directory names
     train_dir = split_dir / "train" / "ok"
     if not train_dir.is_dir():
         train_dir = split_dir / "train" / "good"
@@ -462,9 +369,7 @@ def train_simplenet(
 
     logger.info(f"Training images: {n_images}")
 
-    # ------------------------------------------------------------------
-    # Step 1: Extract feature bank
-    # ------------------------------------------------------------------
+    # ── Extract the feature bank ─────────────────────────────────────
     layers = ["layer2", "layer3"]
     extractor = FeatureExtractor(backbone, layers).to(device)
 
@@ -483,14 +388,11 @@ def train_simplenet(
         f"dim={in_features}, spatial=({feat_h}×{feat_w})"
     )
 
-    # Free backbone GPU memory (no longer needed during MLP training)
     del extractor
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # ------------------------------------------------------------------
-    # Step 2: Build adaptor and discriminator
-    # ------------------------------------------------------------------
+    # ── Build adaptor and discriminator ──────────────────────────────
     adaptor = Adaptor(in_features, adaptor_dim).to(device)
     discriminator = Discriminator(adaptor_dim).to(device)
 
@@ -499,8 +401,6 @@ def train_simplenet(
     )
     logger.info(f"Trainable parameters: {n_params:,}")
 
-    # Separate optimizers with different LRs (see module docstring).
-    # Weight decay provides mild L2 regularization.
     optimizer_adapt = torch.optim.Adam(
         adaptor.parameters(),
         lr=lr,
@@ -512,16 +412,12 @@ def train_simplenet(
         weight_decay=weight_decay,
     )
 
-    # Cosine annealing: smooth LR decay avoids the "LR cliff" problem
-    # and works well with early stopping.
     scheduler_adapt = CosineAnnealingLR(optimizer_adapt, T_max=epochs, eta_min=1e-6)
     scheduler_disc = CosineAnnealingLR(optimizer_disc, T_max=epochs, eta_min=1e-6)
 
     criterion = nn.BCEWithLogitsLoss()
 
-    # ------------------------------------------------------------------
-    # Step 3: Train on feature bank (two-step per batch)
-    # ------------------------------------------------------------------
+    # ── Train on the feature bank ────────────────────────────────────
     patch_bs = min(256, len(feature_bank))
     patch_dataset = TensorDataset(feature_bank)
     patch_loader = DataLoader(
@@ -554,25 +450,17 @@ def train_simplenet(
         for (batch_feats,) in patch_loader:
             batch_feats = batch_feats.to(device)
 
-            # ============================================================
-            # Step A: Update DISCRIMINATOR (adaptor frozen via .detach())
-            # ============================================================
-            # .detach() is CRITICAL here — without it the discriminator
-            # loss would backprop into the adaptor, coupling the two
-            # optimisation targets and causing training collapse.
+            # Discriminator step: detach, otherwise its loss would also train the
+            # adaptor and the training collapses.
             adapted = adaptor(batch_feats)
             adapted_detached = adapted.detach()
 
-            # Noise injected into ADAPTED feature space (not pixel space).
-            # After adaptor BatchNorm, features have ~unit scale, so
-            # noise_std=0.015 ≈ 1.5% perturbation per dimension.
             noise = torch.randn_like(adapted_detached) * noise_std
             anomaly_feats = adapted_detached + noise
 
             d_normal = discriminator(adapted_detached)
             d_anomaly = discriminator(anomaly_feats)
 
-            # BCE labels: real features → 0, noise-perturbed → 1
             loss_d = criterion(d_normal, torch.zeros_like(d_normal)) + criterion(
                 d_anomaly, torch.ones_like(d_anomaly)
             )
@@ -582,12 +470,7 @@ def train_simplenet(
             torch.nn.utils.clip_grad_norm_(discriminator.parameters(), max_norm=1.0)
             optimizer_disc.step()
 
-            # ============================================================
-            # Step B: Update ADAPTOR (discriminator provides signal)
-            # ============================================================
-            # Fresh forward pass — NO detach.  The adaptor learns to
-            # project normal features into the region the discriminator
-            # scores as "normal" (label = 0).
+            # Adaptor step: fresh forward pass with gradients
             adapted_fresh = adaptor(batch_feats)
             a_normal = discriminator(adapted_fresh)
 
@@ -606,11 +489,9 @@ def train_simplenet(
         avg_a = epoch_loss_a / max(n_batches, 1)
         total = avg_d + avg_a
 
-        # LR scheduling (per epoch)
         scheduler_adapt.step()
         scheduler_disc.step()
 
-        # --- Early stopping check ---
         min_delta = 1e-4
         if total < best_loss - min_delta:
             best_loss = total
@@ -632,7 +513,6 @@ def train_simplenet(
         else:
             patience_counter += 1
 
-        # --- Logging ---
         if epoch % 10 == 0 or epoch == 1 or epoch == epochs:
             lr_a = scheduler_adapt.get_last_lr()[0]
             lr_d = scheduler_disc.get_last_lr()[0]
@@ -644,7 +524,6 @@ def train_simplenet(
                 f"patience={patience_counter}/{patience}"
             )
 
-        # --- Early stopping trigger ---
         if patience_counter >= patience:
             logger.info(
                 f"  Early stopping at epoch {epoch} "
@@ -652,7 +531,7 @@ def train_simplenet(
             )
             break
 
-    # Save last-epoch checkpoint (for comparison / debugging)
+    # The last epoch is stored for comparison only
     _save_checkpoint(
         last_ckpt_path,
         adaptor,
@@ -674,11 +553,6 @@ def train_simplenet(
     return str(best_ckpt_path)
 
 
-# ---------------------------------------------------------------------------
-# Checkpoint helper
-# ---------------------------------------------------------------------------
-
-
 def _save_checkpoint(
     path: Path,
     adaptor: Adaptor,
@@ -692,7 +566,7 @@ def _save_checkpoint(
     feat_h: int,
     feat_w: int,
 ) -> None:
-    """Persist adaptor + discriminator weights and training config to disk."""
+    """Store adaptor and discriminator weights with their configuration."""
     config = {
         "backbone": backbone,
         "layers": layers,
@@ -713,9 +587,6 @@ def _save_checkpoint(
     )
 
 
-# ---------------------------------------------------------------------------
-# CLI entry point
-# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import argparse
 

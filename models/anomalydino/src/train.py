@@ -1,41 +1,15 @@
 """
-AnomalyDINO — Training Script (Memory-Bank Builder)
-=====================================================
+AnomalyDINO: DINOv2 feature extractor and memory bank.
 
-Builds a reference memory bank from N normal (OK) images using the
-AnomalyDINO approach (Damm et al., WACV 2025).
+Based on AnomalyDINO (Damm et al., WACV 2025). A frozen DINOv2 ViT extracts patch
+features of the training images; together they form the memory bank. A test image
+is scored by the cosine distances of its patches to the nearest stored patches.
 
-How it works
-------------
-1. A frozen DINOv2 ViT backbone extracts dense patch-level features
-   from every reference image.
-2. All patch features are concatenated into a single memory bank —
-   shape ``[N_images × n_patches, feature_dim]``.
-3. At inference (run_benchmark.py) each test-image patch is compared to
-   the memory bank via cosine distance.  The maximum distance across
-   all patches becomes the image-level anomaly score.
+The benchmark (``run_benchmark.py``) uses only ``DINOv2FeatureExtractor`` and
+``BACKBONE_CONFIG``. The remaining functions are a standalone tool that stores a
+memory bank as a checkpoint ``{"memory_bank": Tensor, "config": dict}``::
 
-No gradient updates are involved — "training" is a single forward pass
-through the reference images, identical in concept to PatchCore.
-
-Supported backbones
--------------------
-==============  ============  ==========  ==========
-Backbone        Hub name      Feat dim    Patch size
-==============  ============  ==========  ==========
-dinov2_vits14   ViT-S/14      384         14
-dinov2_vitb14   ViT-B/14      768         14
-==============  ============  ==========  ==========
-
-Checkpoint format (``.pth``)::
-
-    { "memory_bank": Tensor[N_patches, D], "config": dict }
-
-Usage (standalone)::
-
-    python src/train.py --split-dir splits/n50 --output-dir experiments/n50
-
-Typically called automatically by ``run_benchmark.py``.
+    python src/train.py --split-dir splits_v2/bottle/seed42/n159 --output-dir out
 """
 
 from __future__ import annotations
@@ -47,7 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
 import torch
-import torch.nn.functional as F  # noqa: N812 — standard alias
+import torch.nn.functional as F
 from PIL import Image
 from torchvision import transforms
 
@@ -90,15 +64,10 @@ DEFAULT_IMAGE_SIZE: int = 448
 
 
 class DINOv2FeatureExtractor(torch.nn.Module):
-    """Extract dense patch features from a frozen DINOv2 ViT.
+    """Extract dense patch features with a frozen DINOv2 ViT.
 
-    With *image_size* 448 and *patch_size* 14 the spatial grid is
-    32 × 32 = 1 024 patches.  Each patch has *feat_dim* dimensions
-    (384 for ViT-S, 768 for ViT-B).
-
-    **Note — first instantiation downloads DINOv2 weights from torch.hub
-    (≈ 330 MB for ViT-B).**  Subsequent runs reuse the cache
-    (``~/.cache/torch/hub``).
+    The number of patches is (image size / 14)²: 256 for the 224 px baseline.
+    Weights and model code come from torch.hub and are cached.
     """
 
     def __init__(
@@ -112,7 +81,7 @@ class DINOv2FeatureExtractor(torch.nn.Module):
         self.cfg = BACKBONE_CONFIG[backbone]
         self.feat_dim: int = self.cfg["feat_dim"]
         self.patch_size: int = self.cfg["patch_size"]
-        self.layers = layers  # e.g. [8,9,10,11] for multi-scale extraction
+        self.layers = layers  # block indices, None = last block
         self.output_dim: int = self.feat_dim * len(layers) if layers else self.feat_dim
 
         logger.info(
@@ -133,14 +102,9 @@ class DINOv2FeatureExtractor(torch.nn.Module):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Extract patch features (optionally multi-scale).
+        """Return patch features ``[B, h, w, D]`` for images ``[B, 3, H, W]``.
 
-        Args:
-            x: ``[B, 3, H, W]`` — batch of images.
-
-        Returns:
-            ``[B, h, w, D]`` — spatial grid of patch features.
-            D equals ``feat_dim * len(layers)`` when multi-scale is active.
+        With several layers their features are concatenated.
         """
         B, _C, H, W = x.shape
         h = H // self.patch_size
@@ -163,7 +127,7 @@ class DINOv2FeatureExtractor(torch.nn.Module):
 
 
 def _get_image_paths(directory: Path) -> List[Path]:
-    """Return sorted paths of all image files in *directory*."""
+    """Return the images of a directory in sorted order."""
     return sorted(
         f
         for f in directory.iterdir()
@@ -172,7 +136,7 @@ def _get_image_paths(directory: Path) -> List[Path]:
 
 
 def _make_transform(image_size: int) -> transforms.Compose:
-    """Build transform — delegates to shared pipeline when size matches."""
+    """Use the shared transform if one has this size, else a plain resize."""
     try:
         from shared.preprocessing import build_transforms, PREPROCESSING_MODES
 
@@ -181,7 +145,6 @@ def _make_transform(image_size: int) -> transforms.Compose:
                 return build_transforms(mode)
     except ImportError:
         pass
-    # Fallback for standalone / non-standard sizes
     return transforms.Compose(
         [
             transforms.Resize((image_size, image_size)),
@@ -202,25 +165,23 @@ def build_memory_bank(
     image_size: int = DEFAULT_IMAGE_SIZE,
     transform=None,
 ) -> Tuple[torch.Tensor, int, int]:
-    """Build the reference memory bank from OK images.
+    """Extract the patch features of all training images.
 
-    Extracts dense DINOv2 patch features from every reference image and
-    concatenates them into one large tensor.
+    Unreadable images are skipped with a warning.
 
     Args:
-        train_dir:  Path to ``train/good/`` containing reference images.
-        extractor:  :class:`DINOv2FeatureExtractor` already on *device*.
-        device:     Torch device (``cuda`` or ``cpu``).
-        image_size: Resize target (must be divisible by ``patch_size``).
+        train_dir:  Directory with training images.
+        extractor:  Feature extractor on *device*.
+        device:     Device for the extraction.
+        image_size: Image size, divisible by the patch size.
+        transform:  Overrides the default transform.
 
     Returns:
-        ``(memory_bank, feat_h, feat_w)``
-
-        *memory_bank* has shape ``[N_images × feat_h × feat_w, feat_dim]``
-        and lives on **CPU** (moved to GPU only when needed for inference).
+        ``(memory_bank, feat_h, feat_w)``; the memory bank
+        ``[n_images × feat_h × feat_w, D]`` is on the CPU.
 
     Raises:
-        FileNotFoundError: If no loadable images are found.
+        FileNotFoundError: If no image can be loaded.
     """
     train_dir = Path(train_dir)
     if transform is None:
@@ -236,7 +197,6 @@ def build_memory_bank(
     skipped = 0
 
     for img_path in image_paths:
-        # Robust against occasional corrupt / truncated images
         try:
             img = Image.open(img_path).convert("RGB")
         except Exception:
@@ -277,23 +237,13 @@ def train_anomalydino(
     image_size: int = DEFAULT_IMAGE_SIZE,
     backbone: str = DEFAULT_BACKBONE,
 ) -> str:
-    """Build the memory bank and save as a ``.pth`` checkpoint.
-
-    This is the main entry point called by ``run_benchmark.py``
-    (or directly via CLI).
+    """Build a memory bank, store it as ``model_best.pth`` and return the path.
 
     Args:
-        split_dir:   Split root (must contain ``train/good/``).
-        output_dir:  Where to write ``model_best.pth``.
-        image_size:  Square resize target (divisible by 14).
+        split_dir:   Split directory with ``train/ok/`` (or ``train/good/``).
+        output_dir:  Directory for the checkpoint.
+        image_size:  Image size, divisible by 14.
         backbone:    ``"dinov2_vits14"`` or ``"dinov2_vitb14"``.
-
-    Returns:
-        Absolute path to the saved checkpoint.
-
-    Raises:
-        ValueError:       If *image_size* is not divisible by the patch size.
-        FileNotFoundError: If the training directory has no images.
     """
     split_dir = Path(split_dir)
     output_dir = Path(output_dir)
@@ -314,12 +264,9 @@ def train_anomalydino(
             f"patch_size ({cfg['patch_size']})"
         )
 
-    # 1. Load backbone ────────────────────────────────────────────────────
     extractor = DINOv2FeatureExtractor(backbone).to(device)
 
-    # 2. Build memory bank ────────────────────────────────────────────────
     t0 = time.perf_counter()
-    # Support both new (ok/) and legacy (good/) directory names
     _train_dir = split_dir / "train" / "ok"
     if not _train_dir.is_dir():
         _train_dir = split_dir / "train" / "good"
@@ -332,7 +279,6 @@ def train_anomalydino(
     build_time = time.perf_counter() - t0
     logger.info("Build time: %.2f s", build_time)
 
-    # 3. Save checkpoint ──────────────────────────────────────────────────
     n_images = memory_bank.shape[0] // (feat_h * feat_w)
     checkpoint = {
         "memory_bank": memory_bank,
@@ -351,7 +297,6 @@ def train_anomalydino(
     torch.save(checkpoint, ckpt_path)
     logger.info("Checkpoint saved → %s", ckpt_path)
 
-    # 4. Free GPU memory so evaluation can start cleanly ──────────────────
     del extractor
     gc.collect()
     if device.type == "cuda":

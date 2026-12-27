@@ -1,18 +1,14 @@
 """
-Results I/O — structured storage of per-seed experiment results.
+Result files of a run.
 
-Storage layout:
-    experiments/<dataset_id>/<model_name>/mode=<mode>/n_train=<n>/seed=<seed>/
-        results.json       — full metrics + runtime + config + environment
-        predictions.csv    — per-image raw scores (image_path, score, label, prediction)
-        log.txt            — log output
+    <root>/<dataset>/<model>/mode=<mode>/n_train=<n>/seed=<seed>/
+        results.json     metrics, runtime, configuration, environment, fingerprint
+        predictions.csv  path, score, label and prediction of every test image
+        detector.pt      tensors of the finished detector (not versioned)
+        detector.json    detector configuration and reference scores
+        profile.json     latency and memory measured in a separate process
 
-Legacy layout (still readable):
-    experiments/<dataset_id>/<model_name>/<seed>/
-        results.json
-
-Results from different datasets **never** overwrite each other.
-Results from different (mode, n_train) combinations **never** overwrite each other.
+``load_results`` also reads the older layout ``<root>/<dataset>/<model>/<seed>/``.
 """
 
 from __future__ import annotations
@@ -76,7 +72,7 @@ def _get_git_sha() -> str:
 
 
 def _get_environment_info() -> Dict[str, Any]:
-    """Collect hardware + software environment metadata for auditability."""
+    """Collect versions and GPU information."""
     import torch
 
     env: Dict[str, Any] = {
@@ -118,10 +114,7 @@ def get_results_dir(
     preprocessing_mode: str = "baseline",
     n_train: int = 100,
 ) -> Path:
-    """Return the results directory for a specific run.
-
-    New layout: ``<root>/<dataset>/<model>/mode=<mode>/n_train=<n>/seed=<seed>/``
-    """
+    """Return the results directory of a run."""
     return (
         Path(experiments_root)
         / dataset_id
@@ -138,7 +131,7 @@ def get_results_dir_legacy(
     model_name: str,
     seed: int,
 ) -> Path:
-    """Return the legacy results directory (for reading old results)."""
+    """Return the results directory in the older layout."""
     return Path(experiments_root) / dataset_id / model_name / str(seed)
 
 
@@ -153,23 +146,18 @@ def save_results(
     preprocessing_mode: str = "baseline",
     n_train: int = 100,
 ) -> Path:
-    """Save a single experiment run's results to JSON.
-
-    Automatically includes git SHA, hardware info, and torch/CUDA versions.
+    """Write ``results.json`` including environment and fingerprint.
 
     Args:
-        experiments_root:   Root experiments directory.
-        dataset_id:         Dataset identifier.
-        model_name:         Model name (e.g. ``"patchcore"``).
-        seed:               Random seed used.
-        metrics:            Image-level (and pixel-level) metrics dict.
-        runtime:            Runtime profiling dict.
-        config:             Configuration snapshot.
-        preprocessing_mode: Preprocessing mode used.
-        n_train:            Number of training OK images.
-
-    Returns:
-        Path to the saved results file.
+        experiments_root:   Root of the results.
+        dataset_id:         Dataset.
+        model_name:         Model, e.g. ``"patchcore"``.
+        seed:               Random seed.
+        metrics:            Image-level and pixel-level metrics.
+        runtime:            Values of the runtime profiler.
+        config:             Model configuration.
+        preprocessing_mode: Preprocessing mode.
+        n_train:            Number of training images.
     """
     results_dir = get_results_dir(
         experiments_root,
@@ -210,7 +198,7 @@ def load_results(
     preprocessing_mode: str = "baseline",
     n_train: int = 100,
 ) -> Dict[str, Any]:
-    """Load results for a specific run. Falls back to legacy layout."""
+    """Read ``results.json``, also from the older layout."""
     results_dir = get_results_dir(
         experiments_root,
         dataset_id,
@@ -221,7 +209,6 @@ def load_results(
     )
     results_path = results_dir / "results.json"
     if not results_path.exists():
-        # Fallback to legacy layout
         legacy_dir = get_results_dir_legacy(
             experiments_root,
             dataset_id,
@@ -248,18 +235,13 @@ def save_predictions_csv(
     preprocessing_mode: str = "baseline",
     n_train: int = 100,
 ) -> Path:
-    """Save per-image raw scores and predictions as a CSV audit artifact.
-
-    Columns: image_path, score, label, prediction
+    """Write score, label and prediction of every test image.
 
     Args:
-        image_paths:  Paths to test images.
-        scores:       Raw anomaly scores (float).
-        labels:       Ground-truth labels (0=normal, 1=anomalous).
-        predictions:  Binary predictions at the threshold.
-
-    Returns:
-        Path to the saved CSV file.
+        image_paths:  Paths of the test images.
+        scores:       Anomaly scores.
+        labels:       Labels (0 = normal, 1 = anomalous).
+        predictions:  Predictions at the threshold.
     """
     results_dir = get_results_dir(
         experiments_root,

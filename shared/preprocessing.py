@@ -1,15 +1,12 @@
 """
-Preprocessing — unified transform builder for all models.
-
-This module is the **single source of truth** for image transforms.
-No model is permitted to apply additional normalization or resizing.
+Image and mask transforms, identical for all models.
 
 Modes:
-    ``baseline``      — Resize(256) → CenterCrop(224) → Normalize (default)
-    ``high_accuracy`` — Resize(448) → Normalize
-    ``edge_safe``     — Resize+Pad to square → Normalize (no crop)
+    ``baseline``       Resize(256) → CenterCrop(224) → Normalize (default)
+    ``high_accuracy``  Resize(448×448) → Normalize
+    ``edge_safe``      Resize the longest edge to 224 and pad → Normalize
 
-Masks are transformed with the same geometry but nearest interpolation.
+Masks get the same geometry with nearest-neighbour interpolation.
 """
 
 from __future__ import annotations
@@ -62,14 +59,13 @@ def get_image_size(mode: str = "baseline") -> int:
 
 
 class ResizeKeepAspectAndPad:
-    """Resize so longest edge equals *target_size*, then pad to square."""
+    """Resize the longest edge to *target_size*, then pad to a square."""
 
     def __init__(self, target_size: int, fill: int = 0):
         self.target_size = target_size
         self.fill = fill
 
     def __call__(self, img: torch.Tensor | "PIL.Image.Image"):
-        # PIL path
         from PIL import Image
 
         if isinstance(img, Image.Image):
@@ -82,7 +78,6 @@ class ResizeKeepAspectAndPad:
             padding = [pad_w // 2, pad_h // 2, pad_w - pad_w // 2, pad_h - pad_h // 2]
             img = TF.pad(img, padding, fill=self.fill)
             return img
-        # Tensor path
         _, h, w = img.shape
         scale = self.target_size / max(w, h)
         new_w, new_h = int(w * scale), int(h * scale)
@@ -126,14 +121,13 @@ class MaskResizeKeepAspectAndPad:
 
 
 def _ensure_pil_rgb(img):
-    """Convert input to PIL RGB, accepting PIL Image, Tensor, or ndarray."""
+    """Convert a PIL image, tensor or array to an RGB PIL image."""
     from PIL import Image
     import numpy as np
 
     if isinstance(img, Image.Image):
         return img.convert("RGB")
     if isinstance(img, torch.Tensor):
-        # CHW or HW tensor → PIL
         if img.ndim == 3:
             arr = img.permute(1, 2, 0).cpu().numpy()
         else:
@@ -152,20 +146,10 @@ def _ensure_pil_rgb(img):
 
 
 def build_transforms(mode: str = "baseline") -> T.Compose:
-    """Build the image transform pipeline for the given mode.
-
-    All modes:
-      - Convert to RGB
-      - Apply geometric transforms (mode-dependent)
-      - ToTensor
-      - ImageNet Normalize
-      - No augmentations (fully deterministic)
+    """Build the deterministic image transform of a preprocessing mode.
 
     Args:
         mode: One of ``"baseline"``, ``"high_accuracy"``, ``"edge_safe"``.
-
-    Returns:
-        A ``torchvision.transforms.Compose`` pipeline.
     """
     if mode not in PREPROCESSING_MODES:
         raise ValueError(
@@ -190,11 +174,7 @@ def build_transforms(mode: str = "baseline") -> T.Compose:
 
 
 def build_mask_transforms(mode: str = "baseline") -> T.Compose:
-    """Build the mask transform pipeline matching the image geometry.
-
-    Uses **nearest** interpolation for all resize/crop operations.
-    Outputs a float tensor in [0, 1].
-    """
+    """Build the mask transform with the geometry of the image transform."""
     if mode not in PREPROCESSING_MODES:
         raise ValueError(
             f"Unknown preprocessing mode '{mode}'. "
@@ -219,10 +199,9 @@ def build_mask_transforms(mode: str = "baseline") -> T.Compose:
 
 
 def validate_transform_pipeline(pipeline: T.Compose) -> None:
-    """Validate that a transform pipeline contains no duplicate operations.
+    """Raise ``RuntimeError`` if an image would be preprocessed twice.
 
-    Raises ``RuntimeError`` if Normalize, Resize, or CenterCrop appear
-    more than once — a sign of double preprocessing.
+    Checks that Normalize, Resize and CenterCrop appear at most once.
     """
     counts = {"Normalize": 0, "Resize": 0, "CenterCrop": 0}
 
@@ -230,7 +209,6 @@ def validate_transform_pipeline(pipeline: T.Compose) -> None:
         cls_name = type(t).__name__
         if cls_name in counts:
             counts[cls_name] += 1
-        # Also check inside nested Compose
         if isinstance(t, T.Compose):
             for inner in t.transforms:
                 inner_name = type(inner).__name__
@@ -248,7 +226,7 @@ def validate_transform_pipeline(pipeline: T.Compose) -> None:
 
 
 def log_transform_pipeline(pipeline: T.Compose, model_name: str) -> None:
-    """Log the effective transform pipeline for auditability."""
+    """Log the transforms that a model uses."""
     import logging
 
     _logger = logging.getLogger(__name__)
@@ -259,10 +237,9 @@ def log_transform_pipeline(pipeline: T.Compose, model_name: str) -> None:
 
 
 def build_geometric_transforms(mode: str = "baseline") -> T.Compose:
-    """Build ONLY the geometric part of the pipeline (no ToTensor, no Normalize).
+    """Build only the geometric part, without ToTensor and Normalize.
 
-    Useful for models like RD++ that need to inject noise between
-    geometry and normalization.
+    RD++ adds noise between the geometric transform and the normalization.
     """
     if mode not in PREPROCESSING_MODES:
         raise ValueError(

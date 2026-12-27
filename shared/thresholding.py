@@ -1,13 +1,12 @@
 """
-Thresholding — derive anomaly threshold from validation data only.
+Decision threshold from the scores of val/ok images.
 
-The threshold is **never** derived from test data or test labels.
-No ``roc_curve``, no Youden J on test data.
+Test images and labels are never used.
 
-Supported strategies:
-    ``quantile`` — p-quantile of val/ok scores (default p=0.98)
-    ``max``      — maximum of val/ok scores
-    ``k_sigma``  — mean + k × std of val/ok scores (default k=3)
+Strategies:
+    ``quantile``  p-quantile (default p = 0.98)
+    ``max``       maximum
+    ``k_sigma``   mean + k × standard deviation (default k = 3)
 """
 
 from __future__ import annotations
@@ -27,19 +26,17 @@ def compute_threshold(
     quantile_p: float = 0.98,
     k_sigma: float = 3.0,
 ) -> float:
-    """Compute anomaly threshold from **validation-only** normal scores.
+    """Compute the threshold; scores >= threshold are classified as anomalous.
 
     Args:
-        val_scores: Anomaly scores of **val/ok** images (all normal).
+        val_scores: Scores of the val/ok images.
         strategy:   ``"quantile"`` | ``"max"`` | ``"k_sigma"``.
-        quantile_p: Percentile for the quantile strategy (0–1).
+        quantile_p: Quantile (0–1) for the quantile strategy.
         k_sigma:    Multiplier for the k-sigma strategy.
 
-    Returns:
-        Scalar threshold.  Scores >= threshold are classified as anomalous.
-
     Raises:
-        ValueError: If val_scores is empty or strategy is unknown.
+        ValueError: If there are no scores, scores that are not finite, or the
+            strategy is unknown.
     """
     scores = np.asarray(val_scores, dtype=float)
     if scores.size == 0:

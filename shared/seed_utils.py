@@ -1,8 +1,4 @@
-"""
-Seed utilities — ensure full reproducibility across all layers.
-
-Sets seeds in: Python, NumPy, PyTorch (CPU + CUDA), DataLoader workers.
-"""
+"""Random seeds for Python, NumPy, PyTorch and DataLoader workers."""
 
 from __future__ import annotations
 
@@ -14,10 +10,10 @@ import torch
 
 
 def set_seed(seed: int) -> None:
-    """Set seeds across all relevant layers for full reproducibility.
+    """Seed all random generators and select deterministic cuDNN algorithms.
 
-    Args:
-        seed: Integer seed value.
+    Some CUDA operations stay non-deterministic, so trained models can still
+    differ slightly between runs with the same seed.
     """
     random.seed(seed)
     np.random.seed(seed)
@@ -26,7 +22,6 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)
 
-    # Deterministic algorithms where possible
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
@@ -34,10 +29,7 @@ def set_seed(seed: int) -> None:
 
 
 def worker_init_fn(worker_id: int) -> None:
-    """DataLoader worker init function for reproducibility.
-
-    Use as ``DataLoader(..., worker_init_fn=worker_init_fn)``.
-    """
+    """Seed a DataLoader worker from the PyTorch seed."""
     worker_seed = torch.initial_seed() % (2**32)
     np.random.seed(worker_seed)
     random.seed(worker_seed)

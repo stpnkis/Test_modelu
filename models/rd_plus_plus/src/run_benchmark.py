@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""
-RD++ — Benchmark adapter.
-
-Unified entry point invoked by the orchestrator inside the Docker container.
-Uses shared module for preprocessing, thresholding, metrics, and profiling.
-"""
+"""RD++: train and evaluate one split (runs inside the container)."""
 
 from __future__ import annotations
 
@@ -53,11 +48,8 @@ from train import (
 logger = logging.getLogger(__name__)
 
 
-# ── Dataset helper ───────────────────────────────────────────────────────────
-
-
 class BenchmarkImageDataset(Dataset):
-    """Load images from a directory with a shared transform."""
+    """Images of a directory in sorted order: (tensor, label)."""
 
     def __init__(self, directory: Path, transform, label: int):
         self.items = sorted(
@@ -77,9 +69,6 @@ class BenchmarkImageDataset(Dataset):
         return tensor, self.label
 
 
-# ── Scoring ──────────────────────────────────────────────────────────────────
-
-
 @torch.no_grad()
 def _score_images(
     encoder: Encoder,
@@ -90,7 +79,10 @@ def _score_images(
     device: torch.device,
     image_size: int,
 ) -> tuple:
-    """Score all images in a dataloader. Returns (scores, labels, anomaly_maps)."""
+    """Return scores, labels and smoothed anomaly maps.
+
+    The score of an image is the maximum of its smoothed anomaly map.
+    """
     all_scores = []
     all_labels = []
     all_maps = []
@@ -137,7 +129,6 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     image_size = get_image_size(args.preprocessing_mode)
 
-    # ── Validate threshold config ────────────────────────────────────
     logger.info(
         "Threshold config: strategy=%s  quantile_p=%s",
         args.threshold_strategy,
@@ -168,7 +159,7 @@ def main() -> None:
 
     # ── Train ────────────────────────────────────────────────────────
     logger.info("Training RD++ ...")
-    set_seed(args.seed)  # Re-seed before training for full determinism
+    set_seed(args.seed)
     geo_transform = build_geometric_transforms(args.preprocessing_mode)
     fit_start = time.perf_counter()
     checkpoint_path = train_rd_plus_plus(
@@ -188,7 +179,7 @@ def main() -> None:
     )
     fit_time = time.perf_counter() - fit_start
 
-    # ── Load trained model ───────────────────────────────────────────
+    # ── Load the best checkpoint ─────────────────────────────────────
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
     cfg = ckpt["config"]
     encoder = Encoder().to(device).eval()
@@ -204,7 +195,7 @@ def main() -> None:
     decoder.eval()
     proj_layer.eval()
 
-    # ── Score val/ok → threshold ─────────────────────────────────────
+    # ── Threshold from val/ok ────────────────────────────────────────
     logger.info("Scoring val/ok for threshold ...")
     val_ds = BenchmarkImageDataset(val_ok_dir, transform, label=0)
     val_loader = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=0)
@@ -228,7 +219,7 @@ def main() -> None:
         quantile_p=args.threshold_quantile_p,
     )
 
-    # ── Score test set ───────────────────────────────────────────────
+    # ── Test set ─────────────────────────────────────────────────────
     logger.info("Scoring test set ...")
     test_ok_ds = BenchmarkImageDataset(test_ok_dir, transform, label=0)
     test_nok_ds = BenchmarkImageDataset(test_nok_dir, transform, label=1)
@@ -255,7 +246,7 @@ def main() -> None:
     metrics = compute_image_metrics(test_labels, test_scores, threshold)
     metrics["n_val_ok_for_threshold"] = len(val_scores)
 
-    # AU-PRO: RD++ produces anomaly maps — check if masks are available
+    # AU-PRO needs a mask for every NOK image
     has_masks = manifest.get("has_masks", False)
     masks_dir = split_dir / "test" / "masks"
     if has_masks and masks_dir.is_dir() and nok_maps:
@@ -348,7 +339,6 @@ def main() -> None:
         n_train=args.n_train,
     )
 
-    # Save per-image predictions CSV for auditability
     preds = [int(s >= threshold) for s in test_scores]
     save_predictions_csv(
         experiments_root=args.experiments_root,
@@ -365,8 +355,7 @@ def main() -> None:
 
     logger.info("Done. AUROC=%.4f  F1=%.4f", metrics["auroc"], metrics["f1"])
 
-    # Everything above is unchanged; the detector is stored for the separate
-    # profiling step (shared/profile_detector.py).
+    # Input of the separate profiling step (shared/profile_detector.py)
     save_detector(
         experiments_root=args.experiments_root,
         dataset_id=args.dataset_id,

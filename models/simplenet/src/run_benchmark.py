@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""
-SimpleNet — Benchmark adapter.
-
-Unified entry point invoked by the orchestrator inside the Docker container.
-Uses shared module for preprocessing, thresholding, metrics, and profiling.
-"""
+"""SimpleNet: train and evaluate one split (runs inside the container)."""
 
 from __future__ import annotations
 
@@ -49,11 +44,8 @@ from train import (
 logger = logging.getLogger(__name__)
 
 
-# ── Dataset helper ───────────────────────────────────────────────────────────
-
-
 class BenchmarkImageDataset(Dataset):
-    """Load images from a directory with a shared transform."""
+    """Images of a directory in sorted order: (tensor, label, path)."""
 
     def __init__(self, directory: Path, transform, label: int):
         self.items = sorted(
@@ -73,9 +65,6 @@ class BenchmarkImageDataset(Dataset):
         return tensor, self.label, str(self.items[idx])
 
 
-# ── Scoring helpers ──────────────────────────────────────────────────────────
-
-
 @torch.no_grad()
 def _score_batch(
     extractor: FeatureExtractor,
@@ -84,7 +73,7 @@ def _score_batch(
     images: torch.Tensor,
     device: torch.device,
 ) -> List[float]:
-    """Score a batch of images. Returns list of image-level anomaly scores."""
+    """Return one score per image: 0.7 × maximum + 0.3 × mean of the patch scores."""
     images = images.to(device)
     feats = extractor(images)
     B, C, H, W = feats.shape
@@ -105,7 +94,7 @@ def _score_directory(
     transform,
     device: torch.device,
 ) -> tuple:
-    """Score all images in a directory. Returns (scores, labels)."""
+    """Return scores and labels of all images in a directory."""
     ds = BenchmarkImageDataset(directory, transform, label)
     if len(ds) == 0:
         return [], []
@@ -143,7 +132,6 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     image_size = get_image_size(args.preprocessing_mode)
 
-    # ── Validate threshold config ────────────────────────────────────
     logger.info(
         "Threshold config: strategy=%s  quantile_p=%s",
         args.threshold_strategy,
@@ -190,11 +178,11 @@ def main() -> None:
         backbone=args.backbone,
         epochs=args.epochs,
         benchmark_transform=transform,
-        min_train_images=1,  # benchmark mode: allow all protocol sizes {10,25,50,100}
+        min_train_images=1,  # allow all few-shot sizes
     )
     fit_time = time.perf_counter() - fit_start
 
-    # ── Load trained model ───────────────────────────────────────────
+    # ── Load the best checkpoint ─────────────────────────────────────
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
     cfg = ckpt["config"]
     extractor = FeatureExtractor(cfg["backbone"], cfg["layers"]).to(device)
@@ -206,7 +194,7 @@ def main() -> None:
     adaptor.eval()
     discriminator.eval()
 
-    # ── Score val/ok → threshold ─────────────────────────────────────
+    # ── Threshold from val/ok ────────────────────────────────────────
     logger.info("Scoring val/ok for threshold ...")
     val_scores, _ = _score_directory(
         val_ok_dir,
@@ -223,7 +211,7 @@ def main() -> None:
         quantile_p=args.threshold_quantile_p,
     )
 
-    # ── Score test set ───────────────────────────────────────────────
+    # ── Test set ─────────────────────────────────────────────────────
     logger.info("Scoring test set ...")
     test_ok_scores, test_ok_labels = _score_directory(
         test_ok_dir,
@@ -258,7 +246,7 @@ def main() -> None:
 
     # ── Metrics ──────────────────────────────────────────────────────
     metrics = compute_image_metrics(test_labels, test_scores, threshold)
-    aupro_result = compute_aupro(None, None)  # SimpleNet: no pixel-level anomaly map
+    aupro_result = compute_aupro(None, None)  # no anomaly maps
     metrics.update(aupro_result)
     logger.info("Metrics: %s", metrics)
 
@@ -320,7 +308,6 @@ def main() -> None:
         n_train=args.n_train,
     )
 
-    # Save per-image predictions CSV for auditability
     preds = [int(s >= threshold) for s in test_scores]
     save_predictions_csv(
         experiments_root=args.experiments_root,
@@ -337,8 +324,7 @@ def main() -> None:
 
     logger.info("Done. AUROC=%.4f  F1=%.4f", metrics["auroc"], metrics["f1"])
 
-    # Everything above is unchanged; the detector is stored for the separate
-    # profiling step (shared/profile_detector.py).
+    # Input of the separate profiling step (shared/profile_detector.py)
     save_detector(
         experiments_root=args.experiments_root,
         dataset_id=args.dataset_id,

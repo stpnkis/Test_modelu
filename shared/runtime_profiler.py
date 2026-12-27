@@ -1,12 +1,11 @@
 """
-Runtime profiler — consistent latency and GPU memory measurement.
+Latency and memory measurement at the end of a run (original protocol).
 
-Protocol:
-    - batch_size = 1
-    - warmup >= 10 iterations
-    - measured >= 30 iterations
-    - torch.cuda.synchronize() before AND after timing sections
-    - GPU peak memory via reset_peak_memory_stats + max_memory_allocated
+Batch size 1, at least 10 warm-up and 30 measured iterations, CUDA synchronized
+before and after each iteration. The values are kept for comparison with older
+results. They are not comparable between models: ``model_only_fn`` covers
+different steps in each adapter, and memory still occupied by training is counted.
+Use ``profile.json`` (``shared/profile_detector.py``) instead.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class RuntimeResult:
-    """Container for runtime profiling results."""
+    """Measured values and the conditions of the measurement."""
 
     model_only_latency_ms: float = 0.0
     model_only_latency_std_ms: float = 0.0
@@ -46,7 +45,7 @@ class RuntimeResult:
 
 
 def _synchronize(device: torch.device) -> None:
-    """Synchronize CUDA if on GPU."""
+    """Wait for the GPU."""
     if device.type == "cuda":
         torch.cuda.synchronize()
 
@@ -57,23 +56,18 @@ def measure_latency(
     warmup: int = 10,
     iterations: int = 30,
 ) -> tuple:
-    """Measure the average latency of *fn* in milliseconds.
+    """Return mean and standard deviation of the duration of *fn* in ms.
 
     Args:
-        fn:         Callable that performs the operation to measure.
-        device:     Torch device (for CUDA synchronization).
-        warmup:     Number of warmup iterations.
-        iterations: Number of measured iterations.
-
-    Returns:
-        Tuple of (mean_ms, std_ms).
+        fn:         Operation to measure.
+        device:     Device, for CUDA synchronization.
+        warmup:     Number of calls before the measurement.
+        iterations: Number of measured calls.
     """
-    # Warmup
     for _ in range(warmup):
         fn()
         _synchronize(device)
 
-    # Measured
     times = []
     for _ in range(iterations):
         _synchronize(device)
@@ -81,7 +75,7 @@ def measure_latency(
         fn()
         _synchronize(device)
         elapsed = time.perf_counter() - t0
-        times.append(elapsed * 1000)  # ms
+        times.append(elapsed * 1000)
 
     avg = sum(times) / len(times)
     std = (sum((t - avg) ** 2 for t in times) / max(len(times) - 1, 1)) ** 0.5
@@ -92,9 +86,9 @@ def measure_gpu_peak_memory(
     fn: Callable[[], Any],
     device: torch.device,
 ) -> float:
-    """Measure GPU peak memory in MB for a single forward pass.
+    """Return the peak of allocated GPU memory in MiB during one call.
 
-    Returns 0.0 if not on CUDA.
+    Includes everything already allocated by the process. 0.0 on the CPU.
     """
     if device.type != "cuda":
         return 0.0
@@ -118,24 +112,21 @@ def profile_model(
     config_snapshot: Optional[Dict[str, Any]] = None,
     fit_time_s: float = 0.0,
 ) -> RuntimeResult:
-    """Full profiling: latency + GPU peak memory.
+    """Measure latency and peak GPU memory.
 
     Args:
-        model_only_fn:   Pure inference (no preprocessing, no disk I/O).
-        end_to_end_fn:   Preprocessing + H2D + inference + postprocess.
-        device:          Torch device.
-        warmup:          Warmup iterations (minimum 10).
+        model_only_fn:   Inference on a preprocessed tensor.
+        end_to_end_fn:   Loading, preprocessing and inference.
+        device:          Device of the model.
+        warmup:          Warm-up iterations (minimum 10).
         iterations:      Measured iterations (minimum 30).
-        preprocessing_mode: Name of the preprocessing mode used.
+        preprocessing_mode: Name of the preprocessing mode.
         image_size:      Final image size.
-        config_snapshot: Arbitrary config dict to store with results.
-        fit_time_s:      Training/fit time in seconds.
-
-    Returns:
-        RuntimeResult with all fields populated.
+        config_snapshot: Configuration to store with the values.
+        fit_time_s:      Fit time in seconds.
 
     Raises:
-        ValueError: If warmup < 10 or iterations < 30 (protocol violation).
+        ValueError: If there are too few iterations.
     """
     if warmup < 10:
         raise ValueError(f"Latency protocol requires warmup >= 10, got {warmup}.")

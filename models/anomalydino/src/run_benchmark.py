@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""
-AnomalyDINO — Benchmark adapter.
-
-Unified entry point invoked by the orchestrator inside the Docker container.
-
-    python src/run_benchmark.py \\
-        --dataset-id casting --seed 42 --n-train 100 \\
-        --preprocessing-mode baseline
-"""
+"""AnomalyDINO: build the memory bank and evaluate one split (runs in the container)."""
 
 from __future__ import annotations
 
@@ -22,7 +14,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-# ── Ensure shared and src are importable ─────────────────────────────────────
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent))
 
@@ -47,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 
 def _get_image_paths(directory: Path) -> List[Path]:
-    """Sorted list of image files in a directory."""
+    """Return the images of a directory in sorted order."""
     return sorted(
         f
         for f in directory.iterdir()
@@ -65,7 +56,7 @@ def _score_single_image(
     aggregation: str = "max",
     topk_ratio: float = 0.01,
 ) -> float:
-    """Anomaly score for one image: cosine distance to memory bank."""
+    """Score one image by the cosine distance of its patches to the memory bank."""
     from PIL import Image
 
     img = Image.open(image_path).convert("RGB")
@@ -126,12 +117,10 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     image_size = get_image_size(args.preprocessing_mode)
 
-    # Parse multi-scale layers
     layers = None
     if args.layers:
         layers = [int(x) for x in args.layers.split(",")]
 
-    # ── Validate threshold config ────────────────────────────────────
     logger.info(
         "Threshold config: strategy=%s  quantile_p=%s",
         args.threshold_strategy,
@@ -143,7 +132,7 @@ def main() -> None:
         "k_sigma",
     ), f"Invalid threshold strategy received: {args.threshold_strategy}"
 
-    # ── Load split manifest ──────────────────────────────────────────
+    # ── Load split ───────────────────────────────────────────────────
     split_dir = get_split_dir(
         args.splits_root, args.dataset_id, args.seed, args.n_train
     )
@@ -152,18 +141,16 @@ def main() -> None:
     )
     logger.info("Split: %s", split_dir)
 
-    # ── Paths ────────────────────────────────────────────────────────
     train_ok_dir = split_dir / "train" / "ok"
     val_ok_dir = split_dir / "val" / "ok"
     test_ok_dir = split_dir / "test" / "ok"
     test_nok_dir = split_dir / "test" / "nok"
 
-    # ── Shared preprocessing ─────────────────────────────────────────
     transform = build_transforms(args.preprocessing_mode)
     validate_transform_pipeline(transform)
     log_transform_pipeline(transform, "anomalydino")
 
-    # ── Build memory bank (training) ─────────────────────────────────
+    # ── Build the memory bank ────────────────────────────────────────
     logger.info("Building AnomalyDINO memory bank ...")
     fit_start = time.perf_counter()
 
@@ -176,7 +163,7 @@ def main() -> None:
 
         img = Image.open(img_path).convert("RGB")
         tensor = transform(img).unsqueeze(0).to(device)
-        feats = extractor(tensor)  # [1, h, w, D]
+        feats = extractor(tensor)
         all_features.append(feats.reshape(-1, feats.shape[-1]).cpu())
 
     memory_bank = torch.cat(all_features, dim=0).to(device)
@@ -190,7 +177,7 @@ def main() -> None:
         fit_time,
     )
 
-    # ── Score val/ok for threshold ───────────────────────────────────
+    # ── Threshold from val/ok ────────────────────────────────────────
     logger.info("Scoring val/ok for threshold ...")
     val_images = _get_image_paths(val_ok_dir)
     val_scores = []
@@ -212,7 +199,7 @@ def main() -> None:
         quantile_p=args.threshold_quantile_p,
     )
 
-    # ── Score test set ───────────────────────────────────────────────
+    # ── Test set ─────────────────────────────────────────────────────
     logger.info("Scoring test set ...")
     test_scores: List[float] = []
     test_labels: List[int] = []
@@ -249,14 +236,13 @@ def main() -> None:
     # ── Metrics ──────────────────────────────────────────────────────
     metrics = compute_image_metrics(test_labels, test_scores, threshold)
 
-    # AU-PRO: AnomalyDINO does image-level scoring only (no anomaly map)
+    # No anomaly maps
     aupro_result = compute_aupro(None, None)
     metrics.update(aupro_result)
 
     logger.info("Metrics: %s", metrics)
 
     # ── Runtime profiling ────────────────────────────────────────────
-    # Pick a representative test image for profiling
     test_image_path = (
         _get_image_paths(test_ok_dir)[0]
         if _get_image_paths(test_ok_dir)
@@ -306,7 +292,7 @@ def main() -> None:
         },
     )
 
-    # ── Save results ─────────────────────────────────────────────────
+    # ── Save ─────────────────────────────────────────────────────────
     save_results(
         experiments_root=args.experiments_root,
         dataset_id=args.dataset_id,
@@ -329,7 +315,6 @@ def main() -> None:
         n_train=args.n_train,
     )
 
-    # Save per-image predictions CSV for auditability
     preds = [int(s >= threshold) for s in test_scores]
     save_predictions_csv(
         experiments_root=args.experiments_root,
@@ -346,8 +331,7 @@ def main() -> None:
 
     logger.info("Done. AUROC=%.4f  F1=%.4f", metrics["auroc"], metrics["f1"])
 
-    # Everything above is unchanged; the detector is stored for the separate
-    # profiling step (shared/profile_detector.py).
+    # Input of the separate profiling step (shared/profile_detector.py)
     save_detector(
         experiments_root=args.experiments_root,
         dataset_id=args.dataset_id,

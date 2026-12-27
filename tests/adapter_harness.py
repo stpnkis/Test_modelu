@@ -1,10 +1,11 @@
 """
 Run a model adapter on the CPU without training and without downloads.
 
-Used by ``test_adapters.py`` in separate processes, because all models use the
-same module names. Pretrained weights are replaced by random ones and training by
-a function that only stores an untrained model, so the scores are meaningless;
-the point is that scoring, thresholding, saving and loading are the real code.
+Used by ``test_adapters.py`` and ``test_simplenet_benchmark.py`` in separate
+processes, because all models use the same module names. Pretrained weights are
+replaced by random ones and training by a function that only stores an untrained
+model, so the scores are meaningless; the point is that scoring, thresholding,
+saving and loading are the real code. SimpleNet is really trained, for two epochs.
 
     python tests/adapter_harness.py run     <model> <code root> <splits> <output>
     python tests/adapter_harness.py profile <model> <code root> <splits> <output>
@@ -13,30 +14,90 @@ the point is that scoring, thresholding, saving and loading are the real code.
 from __future__ import annotations
 
 import importlib
+import json
+import os
+import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import torch
 
 SEED = 42
-N_TRAIN = 3
-TINY = {
-    "dataset_id": "tiny",
-    "split_policy": "custom_holdout",
-    "official_train_ok": 0,
-    "official_test_ok": 0,
-    "total_nok": 3,
-    "val_ok_count": 2,
-    "main_train_ok": N_TRAIN,
-    "custom_test_ok_count": 3,
-    "few_shot_levels": [N_TRAIN],
-}
+VAL_OK, TEST_OK, TEST_NOK = 2, 3, 3
+FINGERPRINT = {"run_sha256": "0" * 64}
+PROVENANCE = {"git_sha": "a" * 40, "git_dirty": False, "fingerprint": FINGERPRINT}
 
 
-def register_dataset() -> None:
+def n_train(model: str) -> int:
+    """Return the training size; ten images give SimpleNet batches of 8 and 2."""
+    return 10 if model == "simplenet" else 3
+
+
+def register_dataset(model: str) -> None:
     from shared.dataset_registry import DATASET_CONFIGS, DatasetConfig
 
-    DATASET_CONFIGS["tiny"] = DatasetConfig(**TINY)
+    DATASET_CONFIGS["tiny"] = DatasetConfig(
+        dataset_id="tiny",
+        split_policy="custom_holdout",
+        official_train_ok=0,
+        official_test_ok=0,
+        total_nok=TEST_NOK,
+        val_ok_count=VAL_OK,
+        main_train_ok=n_train(model),
+        custom_test_ok_count=TEST_OK,
+        few_shot_levels=[n_train(model)],
+    )
+
+
+def create_tiny_split(model: str, work: Path) -> None:
+    """Create a data set of random images and its split in ``work``."""
+    import numpy as np
+    from PIL import Image
+
+    from shared.dataset_registry import DATASET_CONFIGS
+    from shared.split_manager import create_split
+
+    rng = np.random.default_rng(0)
+    dataset = work / "datasets" / "tiny"
+    n_ok = n_train(model) + VAL_OK + TEST_OK
+    for name, count in (("ok", n_ok), ("nok", TEST_NOK)):
+        (dataset / name).mkdir(parents=True)
+        for i in range(count):
+            pixels = rng.integers(0, 256, (70, 90, 3), dtype=np.uint8)
+            Image.fromarray(pixels).save(dataset / name / f"{name}_{i}.png")
+    register_dataset(model)
+    try:
+        create_split(dataset, work / "splits", "tiny", n_train(model), SEED)
+    finally:
+        del DATASET_CONFIGS["tiny"]
+
+
+def start(
+    action: str, model: str, root: Path, work: Path, output: str
+) -> subprocess.Popen:
+    """Start this file in a new process, without GPU and with a fake provenance."""
+    env = {
+        **os.environ,
+        "BENCHMARK_PROVENANCE": json.dumps(PROVENANCE),
+        "CUDA_VISIBLE_DEVICES": "",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    return subprocess.Popen(
+        [sys.executable, __file__, action, model, str(root), "splits", output],
+        cwd=work,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def finish(process: subprocess.Popen) -> str:
+    """Wait for a process and return its output."""
+    output = process.communicate()[0]
+    assert process.returncode == 0, output[-5000:]
+    return output
 
 
 class FakeDino(torch.nn.Module):
@@ -52,9 +113,9 @@ class FakeDino(torch.nn.Module):
         return tuple(self.blocks[i](tokens) for i in n)
 
 
-def _run_dir(output: Path, model: str) -> Path:
+def run_dir(output: Path, model: str) -> Path:
     mode = output / "tiny" / model / "mode=baseline"
-    return mode / f"n_train={N_TRAIN}" / f"seed={SEED}"
+    return mode / f"n_train={n_train(model)}" / f"seed={SEED}"
 
 
 def stub_backbones(weights_seed: int) -> None:
@@ -76,7 +137,7 @@ def stub_backbones(weights_seed: int) -> None:
 
 
 def stub_training(model: str, adapter) -> None:
-    """Replace training by storing an untrained model."""
+    """Replace training by storing an untrained model, or shorten it."""
     if model == "rd_plus_plus":
         train = importlib.import_module("train")
 
@@ -94,31 +155,6 @@ def stub_training(model: str, adapter) -> None:
             return str(path)
 
         adapter.train_rd_plus_plus = store_rd
-    elif model == "simplenet":
-        train = importlib.import_module("train")
-
-        def store_simplenet(output_dir, image_size, backbone, **kwargs):
-            torch.manual_seed(1)
-            path = Path(output_dir) / "model_best.pth"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            config = {
-                "backbone": backbone,
-                "layers": ["layer2", "layer3"],
-                "adaptor_dim": 1536,
-                "in_features": 1536,
-                "image_size": image_size,
-            }
-            torch.save(
-                {
-                    "adaptor_state_dict": train.Adaptor(1536, 1536).state_dict(),
-                    "discriminator_state_dict": train.Discriminator(1536).state_dict(),
-                    "config": config,
-                },
-                path,
-            )
-            return str(path)
-
-        adapter.train_simplenet = store_simplenet
     elif model == "patchcore":
         import timm
 
@@ -138,16 +174,18 @@ def stub_training(model: str, adapter) -> None:
 
         timm.create_model = random_timm
         adapter.Engine = StoreMemoryBank
+    elif model == "simplenet":
+        adapter.CONFIG = replace(adapter.CONFIG, epochs=2)
 
 
 def shorten_profiling(adapter) -> None:
     """Call the profiled functions once instead of 81 times."""
     from shared.runtime_profiler import RuntimeResult
 
-    def call_once(model_only_fn, end_to_end_fn, **kwargs):
+    def call_once(model_only_fn, end_to_end_fn, fit_time_s, **kwargs):
         model_only_fn()
         end_to_end_fn()
-        return RuntimeResult()
+        return RuntimeResult(fit_time_s=fit_time_s)
 
     adapter.profile_model = call_once
 
@@ -158,7 +196,7 @@ def run(model: str, splits: Path, output: Path) -> None:
     stub_training(model, adapter)
     shorten_profiling(adapter)
     sys.argv = ["run_benchmark.py", "--dataset-id", "tiny", "--seed", str(SEED)]
-    sys.argv += ["--n-train", str(N_TRAIN), "--splits-root", str(splits)]
+    sys.argv += ["--n-train", str(n_train(model)), "--splits-root", str(splits)]
     sys.argv += ["--experiments-root", str(output)]
     adapter.main()
 
@@ -170,7 +208,7 @@ def profile(model: str, splits: Path, output: Path) -> None:
     detector = importlib.import_module("detector")
     profile_detector = importlib.import_module("shared.profile_detector")
     profile_detector.profile_run(
-        _run_dir(output, model),
+        run_dir(output, model),
         detector.load,
         torch.device("cpu"),
         warmup=1,
@@ -183,7 +221,7 @@ def main() -> None:
     root = Path(root).resolve()
     source = root / "models" / model / "src"
     sys.path[:0] = [str(source), str(root)]
-    register_dataset()
+    register_dataset(model)
     {"run": run, "profile": profile}[action](model, Path(splits), Path(output))
 
 

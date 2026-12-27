@@ -139,6 +139,31 @@ def test_no_profile_if_the_scores_differ(saved, wrong):
     assert not (run_dir / "profile.json").exists()
 
 
+def _check_scores(expected, actual):
+    batches = [{"image_paths": [str(i)], "scores": [e]} for i, e in enumerate(expected)]
+    scores = iter(actual)
+    return profile_detector.check_scores(
+        lambda images: [next(scores)],
+        lambda path: torch.zeros(1),
+        {"batch_size": 1, "batches": batches},
+        CPU,
+        tolerance=1e-4,
+    )
+
+
+def test_scores_around_zero_are_compared_with_the_largest_one():
+    """SimpleNet: rounding of a score close to zero is not a mismatch."""
+    result = _check_scores([-0.5, 1e-6, 0.4], [-0.5, 2e-6, 0.4])
+    assert result["max_rel_difference"] == pytest.approx(2e-6)
+    with pytest.raises(profile_detector.ScoreMismatchError):
+        _check_scores([-0.5, 1e-6, 0.4], [-0.5, 1e-3, 0.4])
+
+
+def test_positive_scores_are_compared_one_by_one():
+    with pytest.raises(profile_detector.ScoreMismatchError):
+        _check_scores([0.5, 1e-6, 0.4], [0.5, 2e-6, 0.4])
+
+
 def test_latency_statistics():
     summary = profile_detector.summarize_latency([1.0, 2.0, 3.0, 4.0, 10.0])
     assert summary["mean_ms"] == 4.0

@@ -80,8 +80,17 @@ def test_digest_does_not_depend_on_quoting():
     assert first.digest == "4a5e6df82d5a53df"
 
 
+def test_replaced_code_is_declared_and_its_original_is_kept():
+    for directory in ast_check.REPLACED:
+        moved = [new for old, new in ast_check.MOVED.items() if directory in old]
+        assert moved and all((ast_check.REPO_ROOT / path).exists() for path in moved)
+
+
 def test_repository_matches_the_reference_commit(capsys):
-    """Every difference from the original computation code must be reviewed."""
+    """Every difference from the original computation code must be reviewed.
+
+    SimpleNet was replaced; its original version is checked in ``archive/``.
+    """
     exit_code = ast_check.main([])
     output = capsys.readouterr().out
     if exit_code == 2:

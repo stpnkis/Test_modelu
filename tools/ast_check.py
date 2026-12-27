@@ -43,7 +43,7 @@ CHECKED_DIRS = ("shared/", "models/")
 # Files that were moved. The original version is still compared at its new place.
 MOVED = {
     "models/patchcore/src/train.py": "archive/models/patchcore/train.py",
-    "models/simplenet/src/run_benchmark.py": "archive/simplenet_custom/run_benchmark.py",
+    "models/simplenet/src/run_benchmark.py": "archive/simplenet_custom/run_benchmark.py",  # noqa: E501
     "models/simplenet/src/train.py": "archive/simplenet_custom/train.py",
 }
 

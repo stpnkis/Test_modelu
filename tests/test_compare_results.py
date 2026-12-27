@@ -90,6 +90,23 @@ def test_difference_within_the_tolerance_is_still_shown(tmp_path, capsys):
     assert "21.0000 (+5.00%)" in output
 
 
+@pytest.mark.parametrize(
+    ("old", "reason"),
+    [(None, "changed implementation"), ("official", "no tolerance")],
+)
+def test_simplenet_is_shown_but_not_judged(tmp_path, capsys, old, reason):
+    """Its reference results come from another implementation."""
+    old_config = {"implementation": old} if old else {"epochs": 200}
+    _write(tmp_path / "old", model="simplenet", config=old_config, threshold=0.0)
+    new_config = {"implementation": "official"}
+    _write(tmp_path / "new", model="simplenet", config=new_config, auroc=0.4)
+    assert _compare(tmp_path) == 0
+    output = capsys.readouterr().out
+    assert "0.4000 (-0.5900)" in output
+    assert f"not judged: {reason}" in output
+    assert "1 runs compared, 0 outside the tolerance, 1 not judged." in output
+
+
 def test_predictions_are_preferred_to_derived_errors(tmp_path, capsys):
     _write(tmp_path / "old", predictions=[(1, 0), (0, 1), (0, 1), (1, 1)])
     _write(tmp_path / "new", predictions=[(1, 0), (1, 0), (0, 1), (1, 1)])

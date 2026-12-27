@@ -236,7 +236,9 @@ def test_training_steps(pair, current, config):
         assert difference <= TRAINING_TOLERANCE
     largest, moved = 0.0, []
     for (own, original), initial in zip(_parts(ours, theirs), start):
-        for (key, a), b in zip(own.state_dict().items(), original.state_dict().values()):
+        for (key, a), b in zip(
+            own.state_dict().items(), original.state_dict().values()
+        ):
             largest = max(largest, _relative(a, b))
             if key.endswith("weight"):
                 moved.append(float((a - initial[key]).norm() / initial[key].norm()))
@@ -371,9 +373,12 @@ def test_higher_scores_mean_more_anomalous(pair, current, config):
     for _ in range(30):
         trainer.step(images)
     ours.eval()
-    with torch.no_grad():
-        normal = ours.adaptor(ours.extractor(images))
-        noisy = normal + trainer._noise(normal.shape)
-        normal_scores = -ours.discriminator(normal)
-        noisy_scores = -ours.discriminator(noisy)
-    assert normal_scores.mean() < 0 < noisy_scores.mean()
+    normal_scores = ours.score(images)
+    ours.adaptor.register_forward_hook(
+        lambda module, inputs, output: output + trainer._noise(output.shape)
+    )
+    noisy_scores = ours.score(images)
+    print(
+        f"\n[measured] normal {normal_scores.max():.2f}, noisy {noisy_scores.min():.2f}"
+    )
+    assert normal_scores.max() < noisy_scores.min()

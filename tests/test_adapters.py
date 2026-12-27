@@ -1,7 +1,8 @@
 """Compare the model adapters with the original ones and profile their detectors.
 
 Nothing is trained; see ``adapter_harness.py``. PatchCore needs anomalib 1.2.0
-and is skipped if it is not installed.
+and is skipped if it is not installed. SimpleNet is not included, because its
+implementation was replaced; see ``test_simplenet_benchmark.py``.
 """
 
 from __future__ import annotations
@@ -9,43 +10,24 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
-import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
-from PIL import Image
 
-from shared.dataset_registry import DATASET_CONFIGS, DatasetConfig
-from shared.split_manager import create_split
-from tests.adapter_harness import N_TRAIN, SEED, TINY
+from tests.adapter_harness import (
+    FINGERPRINT,
+    PROVENANCE,
+    create_tiny_split,
+    finish,
+    run_dir,
+    start,
+)
 from tools.ast_check import REFERENCE_COMMIT
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HARNESS = REPO_ROOT / "tests" / "adapter_harness.py"
-MODELS = ["patchcore", "rd_plus_plus", "simplenet", "anomalydino"]
-FINGERPRINT = {"run_sha256": "0" * 64}
-PROVENANCE = {"git_sha": "a" * 40, "git_dirty": False, "fingerprint": FINGERPRINT}
-
-
-def _harness(action: str, model: str, root: Path, work: Path, output: Path) -> None:
-    env = {
-        **os.environ,
-        "BENCHMARK_PROVENANCE": json.dumps(PROVENANCE),
-        "CUDA_VISIBLE_DEVICES": "",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    result = subprocess.run(
-        [sys.executable, str(HARNESS), action, model, str(root), "splits", str(output)],
-        cwd=work,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+MODELS = ["patchcore", "rd_plus_plus", "anomalydino"]
 
 
 @pytest.fixture(scope="module")
@@ -71,24 +53,10 @@ def runs(request, reference_code, tmp_path_factory):
     if model == "patchcore" and importlib.util.find_spec("anomalib") is None:
         pytest.skip("anomalib is not installed")
     work = tmp_path_factory.mktemp(model)
-    rng = np.random.default_rng(0)
-    for name, count in (("ok", 8), ("nok", 3)):
-        directory = work / "datasets" / "tiny" / name
-        directory.mkdir(parents=True)
-        for i in range(count):
-            pixels = rng.integers(0, 256, (70, 90, 3), dtype=np.uint8)
-            Image.fromarray(pixels).save(directory / f"{name}_{i}.png")
-    DATASET_CONFIGS["tiny"] = DatasetConfig(**TINY)
-    try:
-        create_split(work / "datasets" / "tiny", work / "splits", "tiny", N_TRAIN, SEED)
-    finally:
-        del DATASET_CONFIGS["tiny"]
-    _harness("run", model, reference_code, work, Path("old"))
-    _harness("run", model, REPO_ROOT, work, Path("new"))
-    relative = Path(
-        "tiny", model, "mode=baseline", f"n_train={N_TRAIN}", f"seed={SEED}"
-    )
-    yield model, work, work / "old" / relative, work / "new" / relative
+    create_tiny_split(model, work)
+    finish(start("run", model, reference_code, work, "old"))
+    finish(start("run", model, REPO_ROOT, work, "new"))
+    yield model, work, run_dir(work / "old", model), run_dir(work / "new", model)
     shutil.rmtree(work)  # up to 1.8 GB of model files
 
 
@@ -122,7 +90,7 @@ def test_predictions_contain_only_relative_paths(runs):
 
 def test_saved_detector_reproduces_the_scores(runs):
     model, work, _, new_dir = runs
-    _harness("profile", model, REPO_ROOT, work, Path("new"))
+    finish(start("profile", model, REPO_ROOT, work, "new"))
     profile = json.loads((new_dir / "profile.json").read_text())
     info = json.loads((new_dir / "detector.json").read_text())
     with open(new_dir / "predictions.csv", newline="") as f:

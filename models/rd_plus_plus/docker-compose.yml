@@ -8,9 +8,13 @@ services:
     user: "${UID:-1000}:${GID:-1000}"
     shm_size: "8gb"
     gpus: all
+    # Weights come from the cache, so a run neither needs nor uses the network.
+    # tools/model_weights.py sets the variables to fill the cache.
+    network_mode: ${BENCHMARK_NETWORK:-none}
     environment:
       - PYTHONPATH=/app
       - HOME=/tmp
+      - TORCH_HOME=/cache/torch
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
@@ -20,6 +24,7 @@ services:
       - ../../shared:/app/shared:ro
       # Mounted, so code changes do not require a new image
       - ./src:/app/src
+      - ../../container_cache/torch:/cache/torch:${BENCHMARK_CACHE_MODE:-ro}
     deploy:
       resources:
         reservations:

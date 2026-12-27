@@ -51,3 +51,7 @@ datasets/
 # --- OS ---
 .DS_Store
 Thumbs.db
+
+# --- Local state: weights for the containers, logs and state of tools/brno.py ---
+container_cache/
+brno_state/

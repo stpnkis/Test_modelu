@@ -20,8 +20,9 @@ Examples:
 Settings that are not given come from benchmark/config.yaml.
 
 Exit code: 0 success, 1 a run failed, 2 nothing started or benchmark stopped,
-3 this dataset is refused, because its data are not confirmed to be those of the
-original benchmark; other datasets can still be run.
+3 refused: the data of this dataset are not confirmed to be those of the original
+benchmark, or SimpleNet has not passed the comparison with the official code. With
+--all-models, the other methods are run nevertheless. 130 stopped by a signal.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from benchmark.containers import StopRequested, handle_stop_signals
 from benchmark.gpu_guard import GpuBusyError, GpuQueryError
 from benchmark.orchestrator import (
     PROFILE_VALUES,
@@ -49,6 +51,8 @@ from benchmark.orchestrator import (
 )
 from benchmark.provenance import ProvenanceError
 from benchmark.reference_data import ReferenceDataError
+from benchmark.simplenet_gate import SimpleNetGateError
+from benchmark.weights import WeightsError
 from shared.aggregate import format_latex_row
 from shared.dataset_registry import DATASET_CONFIGS, get_dataset_config
 from shared.dataset_schema import (
@@ -58,7 +62,7 @@ from shared.dataset_schema import (
 from shared.split_manager import SplitExistsError
 
 DEFAULT_CONFIG = REPO_ROOT / "benchmark" / "config.yaml"
-DATASET_REFUSED = 3  # exit code
+REFUSED = 3  # exit code
 
 SUMMARY_KEYS = (
     "auroc",
@@ -129,6 +133,9 @@ def format_table_row(summary: Dict[str, Any]) -> str:
 def _print_summary(summary: Dict[str, Any]) -> None:
     if "error" in summary:
         print(f"\n{summary['model_name']}: FAILED ({summary['error']})")
+        return
+    if "refused" in summary:
+        print(f"\n{summary['model_name']}: NOT RUN ({summary['refused']})")
         return
     print(f"\n{summary['model_name']} (seeds {summary['seeds']}):")
     for key in SUMMARY_KEYS:
@@ -204,9 +211,12 @@ def main(argv: List[str] | None = None) -> int:
                 threshold_quantile_p=cfg["threshold_quantile_p"],
                 settings=settings,
             )
-    except ReferenceDataError as error:
+    except StopRequested as error:
+        print(f"Stopped by {error}", file=sys.stderr)
+        return 130
+    except (ReferenceDataError, SimpleNetGateError) as error:
         print(f"NOT STARTED: {error}", file=sys.stderr)
-        return DATASET_REFUSED
+        return REFUSED
     except (
         DatasetValidationError,
         FileNotFoundError,
@@ -216,6 +226,7 @@ def main(argv: List[str] | None = None) -> int:
         RunConflictError,
         SplitExistsError,
         ValueError,
+        WeightsError,
     ) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
@@ -224,9 +235,12 @@ def main(argv: List[str] | None = None) -> int:
         print(f"\n===== {args.dataset}, n_train={n_train} =====")
         for summary in summaries.values():
             _print_summary(summary)
-    failed = any("error" in s for group in results.values() for s in group.values())
-    return 1 if failed else 0
+    entries = [entry for group in results.values() for entry in group.values()]
+    if any("error" in entry for entry in entries):
+        return 1
+    return REFUSED if any("refused" in entry for entry in entries) else 0
 
 
 if __name__ == "__main__":
+    handle_stop_signals()
     sys.exit(main())

@@ -8,10 +8,10 @@ refuse a run unless that check has passed for exactly the current images and spl
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Dict
 
+from benchmark.files import read_json
 from shared.dataset_registry import get_dataset_config
 from shared.fingerprint import dataset_fingerprint
 
@@ -37,7 +37,7 @@ def confirm_dataset(repo_root: Path, dataset_id: str) -> Dict[str, str]:
             f"{dataset_id} has not been compared with the data of the original "
             f"benchmark. Run tools/check_reference_data.py first."
         )
-    record = json.loads(path.read_text(encoding="utf-8"))
+    record = read_json(path)
     if not record["passed"]:
         raise ReferenceDataError(
             f"{dataset_id} does not agree with the original benchmark: "

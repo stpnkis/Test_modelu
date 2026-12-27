@@ -8,19 +8,23 @@ or influences a benchmark run.
     mvtec  train on the official MVTec AD split, test after every fourth epoch
     time   measure the duration of a training epoch
     curve  repeat a benchmark training and test after every fourth epoch
+    smoke  train briefly, save the detector and profile it in a new process
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import torch
+from PIL import Image
 from sklearn.metrics import roc_auc_score
 from torch.utils.data import ConcatDataset, DataLoader
 from torchvision import transforms
@@ -34,7 +38,9 @@ sys.path[:0] = [str(REPO_ROOT), str(MODEL_DIR)]
 from model import SimpleNetConfig, create_model
 from train import ImageDirectory, Trainer, make_train_loader
 
+from shared.detector_io import save_detector
 from shared.preprocessing import build_transforms, get_image_size
+from shared.results_io import PROFILE_FILE
 from shared.seed_utils import set_seed
 from shared.split_manager import get_split_dir
 
@@ -129,26 +135,77 @@ def _split_dir(args: argparse.Namespace) -> Path:
     return get_split_dir(args.splits_root, args.dataset_id, args.seed, args.n_train)
 
 
-def run_time(args: argparse.Namespace, config: SimpleNetConfig) -> Dict[str, Any]:
-    """Measure two epochs; only the first one contains the start of CUDA."""
+def _train_timed(
+    args: argparse.Namespace, config: SimpleNetConfig
+) -> tuple[torch.nn.Module, List[float]]:
+    """Train all epochs of ``config`` and return the model and their durations."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     set_seed(args.seed)
     transform = build_transforms(args.preprocessing_mode)
     size = get_image_size(args.preprocessing_mode)
     loader = make_train_loader(_split_dir(args) / "train" / "ok", transform, config)
-    trainer = Trainer(create_model(config, size, device), config)
+    model = create_model(config, size, device)
+    trainer = Trainer(model, config)
     seconds = []
-    for _ in range(2):
+    for _ in range(config.epochs):
         start = time.perf_counter()
         trainer.train_epoch(loader)
         _synchronize()
         seconds.append(time.perf_counter() - start)
+    return model, seconds
+
+
+def run_time(args: argparse.Namespace, config: SimpleNetConfig) -> Dict[str, Any]:
+    """Measure two epochs; only the first one contains the start of CUDA."""
+    _, seconds = _train_timed(args, replace(config, epochs=2))
     return {
         "dataset_id": args.dataset_id,
         "n_train": args.n_train,
         "first_epoch_s": seconds[0],
         "epoch_s": seconds[1],
         "epochs": config.epochs,
+    }
+
+
+def run_smoke(args: argparse.Namespace, config: SimpleNetConfig) -> Dict[str, Any]:
+    """Check training, saving and loading. The result has no scientific meaning."""
+    model, seconds = _train_timed(args, config)
+    model.eval()
+    device = next(model.parameters()).device
+    transform = build_transforms(args.preprocessing_mode)
+    images = [
+        path
+        for part in ("ok", "nok")
+        for path in sorted((_split_dir(args) / "test" / part).iterdir())[:4]
+    ]
+    dataset = [transform(Image.open(path).convert("RGB")) for path in images]
+    scores = [model.score(x.unsqueeze(0).to(device)).cpu().tolist()[0] for x in dataset]
+    with tempfile.TemporaryDirectory() as directory:
+        weights = save_detector(
+            directory,
+            args.dataset_id,
+            "simplenet",
+            args.seed,
+            config=asdict(config),
+            state=model.state_dict(),
+            image_paths=[path.as_posix() for path in images],
+            scores=scores,
+            batch_size=1,
+            n_train=args.n_train,
+        )
+        command = [sys.executable, "-m", "shared.profile_detector"]
+        command += ["--run-dir", str(weights.parent), "--source-dir", str(MODEL_DIR)]
+        subprocess.run([*command, "--iterations", "20"], check=True)
+        profile = json.loads(weights.with_name(PROFILE_FILE).read_text())
+    return {
+        "note": "Smoke test with few epochs, not a benchmark result.",
+        "dataset_id": args.dataset_id,
+        "n_train": args.n_train,
+        "epochs": config.epochs,
+        "epoch_s": seconds[-1],
+        "device": str(device),
+        "score_check": profile["score_check"],
+        "memory": profile["memory"],
     }
 
 
@@ -182,7 +239,7 @@ def main(argv: List[str] | None = None, config: SimpleNetConfig | None = None) -
     mvtec.add_argument("--seed", type=int, required=True)
     mvtec.add_argument("--resize", type=int, required=True)
     mvtec.add_argument("--image-size", type=int, required=True)
-    for name in ("time", "curve"):
+    for name in ("time", "curve", "smoke"):
         command = commands.add_parser(name)
         command.add_argument("--dataset-id", required=True)
         command.add_argument("--n-train", type=int, required=True)
@@ -196,7 +253,9 @@ def main(argv: List[str] | None = None, config: SimpleNetConfig | None = None) -
     args = parser.parse_args(argv)
 
     config = replace(config or SimpleNetConfig(), epochs=args.epochs)
-    run = {"mvtec": run_mvtec, "time": run_time, "curve": run_curve}[args.command]
+    functions = {"mvtec": run_mvtec, "time": run_time}
+    functions |= {"curve": run_curve, "smoke": run_smoke}
+    run = functions[args.command]
     result = {**run(args, config), "config": asdict(config)}
     result["torch_version"] = torch.__version__
     if torch.cuda.is_available():

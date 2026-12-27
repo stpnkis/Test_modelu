@@ -128,12 +128,23 @@ def test_official_arguments_equal_run_sh():
 
 
 def test_commands_mount_sources_read_only(tmp_path):
-    command = shlex.join(check.official_command(tmp_path, "wood", tmp_path / "out"))
+    name = "benchmark-name"
+    command = shlex.join(
+        check.official_command(tmp_path, "wood", tmp_path / "out", name)
+    )
     assert f"{OFFICIAL_DIR}:/official:ro" in command
     assert f"{tmp_path}:/data:ro" in command
-    command = shlex.join(check.container_command(["time"], tmp_path))
+    assert "container_cache/torch:/cache/torch:ro" in command
+    assert "--network none" in command and "--name benchmark-name" in command
+    command = shlex.join(check.container_command(["time"], name, tmp_path))
     assert "tools:/app/tools:ro" in command and f"{tmp_path}:/data:ro" in command
-    assert "experiments" not in command
+    assert "experiments" not in command and "--name benchmark-name" in command
+    command = shlex.join(check.gpu_tests_command(name))
+    assert ":/repo:ro" in command and "SIMPLENET_TEST_DEVICE=cuda" in command
+    assert command.endswith(
+        "simplenet python -m pytest -q -s -p no:cacheprovider "
+        "tests/test_simplenet_official.py"
+    )
 
 
 def test_missing_data_are_named(tmp_path, capsys):
@@ -166,8 +177,14 @@ def results(monkeypatch, tmp_path):
     monkeypatch.setattr(check, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(check, "CHECK_DIR", tmp_path / "reference_check")
 
-    def write(new_last=0.955, count=40, **changes):
-        for kind, last in (("official", 0.95), ("new", new_last)):
+    def write(new_last=0.955, count=40, repeat=None, gpu_tests=True, **changes):
+        series = {"official": 0.95, "new": new_last}
+        if repeat is not None:
+            series["official_repeat"] = repeat
+        tests = {"passed": gpu_tests, "model_sha256": check.model_digest()}
+        check.CHECK_DIR.mkdir(exist_ok=True)
+        (check.CHECK_DIR / "gpu_tests.json").write_text(json.dumps(tests))
+        for kind, last in series.items():
             for category in check.CATEGORIES:
                 value = {"seed": 0, "resize": 329, "image_size": 288}
                 value["auroc"] = [0.99] * (count - 1) + [last]
@@ -208,6 +225,50 @@ def test_criterion_not_met(results, capsys, change):
     assert "not met the criterion" in check.gate_problem()
 
 
+@pytest.mark.parametrize(
+    ("new", "repeat", "passed", "note"),
+    [
+        (0.96, 0.95, True, None),  # criterion met, the second run does not matter
+        (0.97, None, False, "has to be repeated"),
+        (0.97, 0.95, False, "larger than the spread"),
+        (0.97, 0.9301, False, "larger than the spread"),
+        (0.97, 0.93, True, "within the spread"),  # the direction is irrelevant
+        (0.97, 0.98, True, "within the spread"),
+        (float("nan"), 0.5, False, None),
+        (0.97, float("nan"), False, "larger than the spread"),
+    ],
+)
+def test_rule_for_differences_above_the_criterion(
+    results, new, repeat, passed, note, capsys
+):
+    results(new_last=new, repeat=repeat)
+    assert check.main(["compare"]) == (0 if passed else 1)
+    summary = json.loads((check.CHECK_DIR / "summary.json").read_text())
+    assert summary["passed"] is passed and summary["criterion"] == 0.01
+    row = summary["categories"]["screw"]
+    assert row["note"] is None if note is None else note in row["note"]
+    needed = list(check.CATEGORIES) if repeat is None and not passed else []
+    assert summary["repeat_needed"] == needed
+    stored = (row["official_last_epoch"], row["official_repeat_last_epoch"])
+    if repeat is None or repeat == repeat:
+        assert stored == (0.95, repeat)
+    assert ("Next: official --repeat" in capsys.readouterr().out) == bool(needed)
+
+
+def test_repetition_does_not_excuse_an_invalid_run(results):
+    results(new_last=0.97, repeat=0.90, count=39)
+    assert check.main(["compare"]) == 1
+
+
+def test_failed_tests_on_the_gpu_are_a_failure(results, capsys):
+    results(gpu_tests=False)
+    assert check.main(["compare"]) == 1
+    assert "tests on the GPU have failed" in capsys.readouterr().out
+    (check.CHECK_DIR / "gpu_tests.json").unlink()
+    assert check.main(["compare"]) == 1
+    assert "have not been run" in capsys.readouterr().out
+
+
 def test_missing_category_is_a_failure(results):
     results()
     (check.CHECK_DIR / "official" / "pill" / "result.json").unlink()
@@ -229,12 +290,18 @@ def test_runs_need_a_passed_check_of_the_current_code(monkeypatch, results, caps
     results()
     check.main(["compare"])
     assert check.main(["run", "--dry-run"]) == 0 and not started
-    monkeypatch.setattr(check, "model_digest", lambda: "changed")
+    monkeypatch.setattr(check.simplenet_gate, "model_digest", lambda _: "changed")
     assert check.main(["run"]) == 2 and not started
     monkeypatch.undo()
 
 
-def test_runs_are_started_after_a_passed_check(monkeypatch, results):
+@pytest.fixture
+def confirmed(monkeypatch):
+    """The data of all datasets have been compared with the original."""
+    monkeypatch.setattr(check, "confirm_dataset", lambda *_: {})
+
+
+def test_runs_are_started_after_a_passed_check(monkeypatch, results, confirmed):
     monkeypatch.setattr(check, "planned_runs", lambda: {("wood", 10): [42, 1337]})
     started = []
     monkeypatch.setattr(
@@ -244,11 +311,13 @@ def test_runs_are_started_after_a_passed_check(monkeypatch, results):
     )
     results()
     check.main(["compare"])
-    assert check.main(["run"]) == 0
+    assert check.main(["run", "--gpu-display-limit-mb", "300"]) == 0
     assert shlex.join(started[0][1:]) == (
         "benchmark/run.py --dataset wood --model simplenet --n-train-ok 10 "
-        "--seeds 42 1337"
+        "--seeds 42 1337 --gpu-display-limit-mb 300"
     )
+    assert check.main(["run"]) == 0
+    assert started[1][-2:] == ["--gpu-display-limit-mb", "100"]
 
 
 @pytest.mark.parametrize("record", [True, False])
@@ -257,8 +326,13 @@ def test_other_datasets_are_run_without_pcb1(monkeypatch, results, capsys, recor
     plan = {(name, 10): [42] for name in ("bottle", "pcb1", "wood")}
     plan[("pcb1", 25)] = [42]
     monkeypatch.setattr(check, "planned_runs", lambda: plan)
-    if record:  # the check has passed, but benchmark/run.py refuses the dataset
-        monkeypatch.setattr(check, "confirm_dataset", lambda *_: {})
+
+    def confirm(_, dataset):
+        # With a record, the check has passed, but benchmark/run.py refuses PCB1.
+        if dataset == "pcb1" and not record:
+            raise check.ReferenceDataError("not compared")
+
+    monkeypatch.setattr(check, "confirm_dataset", confirm)
     started = []
 
     def start(command, **_):
@@ -273,7 +347,7 @@ def test_other_datasets_are_run_without_pcb1(monkeypatch, results, capsys, recor
     assert "NOT RUN: pcb1" in capsys.readouterr().out
 
 
-def test_other_errors_stop_the_runs(monkeypatch, results):
+def test_other_errors_stop_the_runs(monkeypatch, results, confirmed):
     monkeypatch.setattr(
         check, "planned_runs", lambda: {("bottle", 10): [42], ("wood", 10): [42]}
     )
@@ -295,9 +369,15 @@ def test_estimate_and_curves_leave_out_refused_datasets(monkeypatch, tmp_path, c
         check, "planned_runs", lambda: {("pcb1", 804): [42], ("wood", 197): [42]}
     )
     monkeypatch.setattr(check, "_split_arguments", lambda *_: [])
+
+    def confirm(_, dataset):
+        if dataset == "pcb1":
+            raise check.ReferenceDataError("not compared")
+
+    monkeypatch.setattr(check, "confirm_dataset", confirm)
     started = []
 
-    def execute(command, log):
+    def execute(command, name, log, settings):
         started.append(log.stem)
         value = {"epoch_s": 22.5, "n_train": 197, "epochs": 160, "auroc": [0.9]}
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +394,86 @@ def test_estimate_and_curves_leave_out_refused_datasets(monkeypatch, tmp_path, c
     (run / "results.json").write_text('{"metrics": {"auroc": 0.9}}')
     assert check.main(["curve"]) == 0
     assert started == ["wood", "wood"]
+
+
+# ── Containers ───────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def containers(monkeypatch, tmp_path):
+    """Replace the container by a function that writes to its log."""
+    monkeypatch.setattr(check, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(check, "CHECK_DIR", tmp_path / "reference_check")
+    monkeypatch.setattr(check, "check_weights", lambda *_: {})
+    monkeypatch.setattr(check, "prepare_mounts", lambda _: None)
+    limits = []
+    monkeypatch.setattr(check, "check_gpu_free", limits.append)
+
+    def install(text, error=None):
+        def run(command, name, monitor, settings):
+            assert name.startswith("benchmark-simplenet-")
+            assert monitor.display_limit_mb == settings.display_limit_mb
+            settings.log_path.write_text(text)
+            if error:
+                raise error
+
+        monkeypatch.setattr(check, "run_monitored", run)
+
+    install.limits = limits
+    return install
+
+
+SERIES = "".join(f"----- {i} I-AUROC:0.9(MAX:0.99) -----\n" for i in range(40))
+
+
+def test_interrupted_official_run_is_set_aside(containers, tmp_path):
+    """The original code would continue with an old checkpoint."""
+    containers("", check.RunFailedError("Container exited with code 137"))
+    settings = check.default_settings()
+    with pytest.raises(check.RunFailedError):
+        check.run_category("official", "wood", tmp_path, settings)
+    output = check.CHECK_DIR / "official/wood/output"
+    (output / "checkpoint.pth").write_text("old")
+    containers(SERIES)
+    assert check.run_category("official", "wood", tmp_path, settings) is True
+    assert output.is_dir() and not list(output.iterdir())
+    (kept,) = (check.CHECK_DIR / "_aborted").glob("*_official_wood_output/*")
+    assert kept.read_text() == "old"
+    result = json.loads((check.CHECK_DIR / "official/wood/result.json").read_text())
+    assert (result["seed"], result["resize"], result["image_size"]) == (0, 329, 288)
+    assert len(result["auroc"]) == 40
+    assert check.run_category("official", "wood", tmp_path, settings) is False
+
+
+def test_repeated_official_run_has_its_own_directory(containers, tmp_path):
+    for part in ("train/good", "test/good", "ground_truth"):
+        (tmp_path / "wood" / part).mkdir(parents=True)
+    containers(SERIES)
+    command = ["official", "--repeat", "--category", "wood", "--data", str(tmp_path)]
+    assert check.main([*command, "--gpu-display-limit-mb", "300"]) == 0
+    assert (check.CHECK_DIR / "official_repeat/wood/result.json").exists()
+    assert not (check.CHECK_DIR / "official").exists()
+    assert containers.limits == [300]
+
+
+@pytest.mark.parametrize(
+    ("text", "error", "code"),
+    [
+        ("[measured] scores: 0 (limit 1e-05).\n15 passed in 9s\n", False, 0),
+        ("F[measured] scores: 1 (limit 1e-05)\n1 failed, 14 passed in 9s\n", True, 1),
+        ("CUDA out of memory\n", True, 2),  # not an outcome, can be repeated
+    ],
+)
+def test_outcome_of_the_gpu_tests_is_stored(containers, text, error, code):
+    containers(text, check.RunFailedError("exit code 1") if error else None)
+    assert check.main(["gpu-tests"]) == code
+    path = check.CHECK_DIR / "gpu_tests.json"
+    if code == 2:
+        assert not path.exists()
+        return
+    result = json.loads(path.read_text())
+    assert result["passed"] is (code == 0)
+    assert result["measured"][0].endswith("(limit 1e-05)")
 
 
 # ── Planned runs ─────────────────────────────────────────────────────────────
@@ -340,7 +500,7 @@ def test_estimate_grows_with_images_and_seeds(monkeypatch):
     assert check.total_hours(times) == {"wood": pytest.approx(3.5)}
 
 
-def test_curves_wait_for_all_runs(monkeypatch, tmp_path, capsys):
+def test_curves_wait_for_all_runs(monkeypatch, tmp_path, capsys, confirmed):
     monkeypatch.setattr(check, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(check, "planned_runs", lambda: {("wood", 197): [42]})
     assert check.main(["curve"]) == 2

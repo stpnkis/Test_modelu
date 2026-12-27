@@ -215,6 +215,41 @@ def test_every_difference_blocks_the_runs(checkouts, name, capsys):
         confirm_dataset(new, "pcb1")
 
 
+def test_missing_split_is_a_warning_except_for_pcb1(checkouts, monkeypatch, capsys):
+    """Other datasets pass if the original predictions contain the same test images."""
+    original, new = checkouts
+    shutil.rmtree(original / "splits/pcb1/seed1337")
+    assert _check(original) == 1
+    monkeypatch.setattr(tool, "ORIGINAL_SPLIT_REQUIRED", ())  # like another dataset
+    assert _check(original) == 0
+    record = json.loads(record_path(new, "pcb1").read_text())
+    (warning,) = record["warnings"]
+    assert "seed1337/n4: the original split does not exist" in warning
+    assert "agree with 1 original prediction files" in warning
+    assert "WARNING seed1337/n4" in capsys.readouterr().out
+    assert len(confirm_dataset(new, "pcb1")) == len(RUNS)
+
+    # Without predictions or with other test images, nothing proves the split.
+    run = "experiments/pcb1/patchcore/mode=baseline/n_train=4/seed=1337/predictions.csv"
+    text = (original / run).read_text()
+    (original / run).write_text(text.replace("ok/0008.png", "ok/0001.png"))
+    assert _check(original) == 1
+    (original / run).unlink()
+    assert _check(original) == 1
+
+
+def test_all_datasets_are_checked_by_default(checkouts, monkeypatch):
+    original, _ = checkouts
+    checked = []
+    monkeypatch.setattr(
+        tool,
+        "check_and_store",
+        lambda _, dataset: checked.append(dataset) or {"passed": dataset != "wood"},
+    )
+    assert tool.main(["--original", str(original)]) == 1
+    assert checked == ["bottle", "wood", "pcb1", "casting", "can", "vial"]
+
+
 def test_check_can_be_repeated_after_a_correction(checkouts):
     original, new = checkouts
     image = new / "datasets/pcb1/ok/0003.png"

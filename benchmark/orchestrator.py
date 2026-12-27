@@ -15,12 +15,15 @@ import logging
 import os
 import re
 import subprocess
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from statistics import mean, stdev
 from typing import Any, Dict, List, Optional, Tuple
 
+from benchmark.containers import CONTAINER_PREFIX, stop_container
+from benchmark.files import DamagedFileError, read_json
 from benchmark.gpu_guard import GpuMonitor, check_gpu_free, container_pids
 from benchmark.provenance import code_fingerprint, docker_image_id, git_state
 from benchmark.reference_data import (
@@ -28,9 +31,12 @@ from benchmark.reference_data import (
     confirm_dataset,
     confirm_split,
 )
+from benchmark.simplenet_gate import MODEL as SIMPLENET
+from benchmark.simplenet_gate import SimpleNetGateError, check_gate
+from benchmark.weights import check_weights
 from shared.aggregate import aggregate_seeds, save_summary
 from shared.dataset_schema import validate_dataset
-from shared.fingerprint import run_fingerprint
+from shared.fingerprint import run_fingerprint, sha256_file
 from shared.results_io import (
     DETECTOR_INFO_FILE,
     DETECTOR_WEIGHTS_FILE,
@@ -66,6 +72,14 @@ class RunConflictError(RuntimeError):
     """Existing results do not belong to the requested run."""
 
 
+class IncompleteRunError(RunConflictError):
+    """A run was interrupted. ``step`` is the step that has to be repeated."""
+
+    def __init__(self, message: str, step: str) -> None:
+        super().__init__(message)
+        self.step = step
+
+
 class RunFailedError(RuntimeError):
     """A model container failed or left unexpected results."""
 
@@ -84,6 +98,8 @@ class Settings:
     measured_iterations: int = 500
     overwrite_splits: bool = False
     reference_data_required: Tuple[str, ...] = ()
+    log_path: Optional[Path] = None  # output of the containers, default: terminal
+    time_limit_s: Optional[float] = None  # for one container
 
 
 @dataclass(frozen=True)
@@ -155,13 +171,10 @@ def check_dataset_location(repo_root: Path, dataset_id: str) -> Path:
     return dataset_dir
 
 
-def _read_json(path: Path) -> Dict[str, Any]:
-    with open(path) as f:
-        return json.load(f)
-
-
-def _check_fingerprint(path: Path, expected: Dict[str, str]) -> None:
-    stored = _read_json(path).get("fingerprint") or {}
+def _check_fingerprint(
+    path: Path, content: Dict[str, Any], expected: Dict[str, str]
+) -> None:
+    stored = content.get("fingerprint") or {}
     if stored == expected:
         return
     parts = [
@@ -175,35 +188,56 @@ def _check_fingerprint(path: Path, expected: Dict[str, str]) -> None:
     )
 
 
+def _read_stored(path: Path, step: str) -> Dict[str, Any]:
+    """Read a file of a run; a damaged one means that ``step`` was interrupted."""
+    try:
+        return read_json(path)
+    except DamagedFileError as error:
+        raise IncompleteRunError(
+            f"{error}. Nothing was changed. Move the "
+            f"{'directory' if step == 'run' else 'file'} away to repeat the {step}.",
+            step,
+        ) from error
+
+
 def run_state(run_dir: Path, fingerprint: Dict[str, str]) -> str:
     """Decide whether a run is new, finished or only lacks its profile."""
     if not run_dir.exists() or not any(run_dir.iterdir()):
         return NEW
     results_path = run_dir / RESULTS_FILE
+    results: Dict[str, Any] = {}
     if results_path.exists():
-        _check_fingerprint(results_path, fingerprint)
+        results = _read_stored(results_path, "run")
+        _check_fingerprint(results_path, results, fingerprint)
     required = (RESULTS_FILE, PREDICTIONS_FILE, DETECTOR_INFO_FILE)
     missing = [name for name in required if not (run_dir / name).exists()]
-    if not missing and "gpu_exclusivity" not in _read_json(results_path):
+    if not missing and "gpu_exclusivity" not in results:
         missing = ["gpu_exclusivity in results.json"]
     if missing:
-        raise RunConflictError(
+        raise IncompleteRunError(
             f"{run_dir} contains an incomplete run (missing: {', '.join(missing)}). "
-            f"Nothing was changed. Move the directory away to repeat the run."
+            f"Nothing was changed. Move the directory away to repeat the run.",
+            "run",
         )
     profile_path = run_dir / PROFILE_FILE
     if profile_path.exists():
-        _check_fingerprint(profile_path, fingerprint)
-        if "gpu_exclusivity" not in _read_json(profile_path):
-            raise RunConflictError(
+        profile = _read_stored(profile_path, "profile")
+        _check_fingerprint(profile_path, profile, fingerprint)
+        if "gpu_exclusivity" not in profile:
+            raise IncompleteRunError(
                 f"{profile_path} is incomplete (missing: gpu_exclusivity). Nothing "
-                f"was changed. Move the file away to repeat the profiling."
+                f"was changed. Move the file away to repeat the profiling.",
+                "profile",
             )
         return FINISHED
-    if not (run_dir / DETECTOR_WEIGHTS_FILE).exists():
-        raise RunConflictError(
-            f"{run_dir} has no {PROFILE_FILE} and no {DETECTOR_WEIGHTS_FILE} to "
-            f"create it from"
+    weights = _read_stored(run_dir / DETECTOR_INFO_FILE, "run")["weights"]
+    weights_path = run_dir / DETECTOR_WEIGHTS_FILE
+    if not weights_path.exists() or sha256_file(weights_path) != weights["sha256"]:
+        raise IncompleteRunError(
+            f"{run_dir} has no {PROFILE_FILE}, and {DETECTOR_WEIGHTS_FILE} is missing "
+            f"or damaged. Nothing was changed. Move the directory away to repeat the "
+            f"run.",
+            "run",
         )
     return NEEDS_PROFILE
 
@@ -222,6 +256,7 @@ def container_command(
         f"models/{spec.model_name}/docker-compose.yml",
         "run",
         "--rm",
+        "-T",  # no terminal: the output is stored in a file
         "--name",
         name,
         "-e",
@@ -270,46 +305,81 @@ def profile_script(spec: RunSpec, settings: Settings) -> List[str]:
 
 
 def run_monitored(
-    command: List[str], name: str, monitor: GpuMonitor, settings: Settings
+    command: List[str],
+    name: str,
+    monitor: Optional[GpuMonitor],
+    settings: Settings,
+    variables: Optional[Dict[str, str]] = None,
 ) -> None:
     """Run a container and watch the GPU until it ends.
 
-    The container is stopped if a foreign compute process appears or if the
-    benchmark is interrupted.
+    The container is stopped if a foreign compute process appears, if it exceeds the
+    time limit or if the benchmark is interrupted. A container that does not use the
+    GPU needs no ``monitor``. ``variables`` are added to those of the compose file.
     """
     env = {
         **os.environ,
+        **(variables or {}),
         "BENCHMARK_SPLITS_ROOT": settings.splits_root,
         "BENCHMARK_EXPERIMENTS_ROOT": settings.experiments_root,
         "UID": str(os.getuid()),
         "GID": str(os.getgid()),
     }
-    process = subprocess.Popen(command, cwd=settings.repo_root, env=env)
+    limit = settings.time_limit_s
+    started = time.monotonic()
+    log = open(settings.log_path, "ab") if settings.log_path else None
+    process = None
     try:
+        # In a session of its own, Ctrl+C reaches only this process, which then stops
+        # the container in the same way as after any other error.
+        process = subprocess.Popen(
+            command,
+            cwd=settings.repo_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log and subprocess.STDOUT,
+            start_new_session=True,
+        )
         while process.poll() is None:
-            monitor.sample()
+            if monitor:
+                monitor.sample()
+            if limit and time.monotonic() - started > limit:
+                raise RunFailedError(f"Container exceeded {limit / 3600:.1f} hours")
             try:
-                process.wait(timeout=monitor.interval_s)
+                process.wait(timeout=monitor.interval_s if monitor else 1)
             except subprocess.TimeoutExpired:
                 pass
-        monitor.sample()
+        if monitor:
+            monitor.sample()
     except BaseException:
-        subprocess.run(["docker", "kill", name], capture_output=True)
-        process.wait()
+        stop_container(name, process)
         raise
+    finally:
+        if log:
+            log.close()
     if process.returncode != 0:
         raise RunFailedError(f"Container exited with code {process.returncode}")
 
 
-def _set_aside(
+def watch_container(name: str, settings: Settings, interval_s: float) -> GpuMonitor:
+    """Return a monitor that knows the processes of one container."""
+    return GpuMonitor(
+        display_limit_mb=settings.display_limit_mb,
+        interval_s=interval_s,
+        own_pids=lambda: container_pids(name),
+    )
+
+
+def set_aside(
     spec: RunSpec,
     settings: Settings,
     step: str,
     reason: BaseException,
-    monitor: Optional[GpuMonitor],
+    monitor: Optional[GpuMonitor] = None,
 ) -> None:
     """Record a failed step and move unfinished results out of the way."""
-    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     label = f"{stamp}_{spec.model_name}_{spec.dataset_id}_n{spec.n_train}_s{spec.seed}"
     target = settings.repo_root / settings.experiments_root / "_aborted" / label
     target.mkdir(parents=True)
@@ -332,11 +402,12 @@ def _execute(
     spec: RunSpec,
     settings: Settings,
     provenance: Dict[str, Any],
+    weights: Dict[str, str],
     step: str,
 ) -> None:
     """Run one step (``run`` or ``profile``) of a run and check its output."""
     run_dir = settings.repo_root / spec.results_dir(settings.experiments_root)
-    name = f"benchmark-{spec.model_name}-{step}-{os.getpid()}"
+    name = f"{CONTAINER_PREFIX}{spec.model_name}-{step}-{os.getpid()}"
     if step == "run":
         script, output = run_script(spec, settings), run_dir / RESULTS_FILE
         interval = settings.run_interval_s
@@ -348,26 +419,24 @@ def _execute(
     if code_fingerprint(settings.repo_root, spec.model_name) != planned_code:
         raise RunConflictError("The code changed while the benchmark was running")
     before = check_gpu_free(settings.display_limit_mb)
-    monitor = GpuMonitor(
-        display_limit_mb=settings.display_limit_mb,
-        interval_s=interval,
-        own_pids=lambda: container_pids(name),
-    )
+    monitor = watch_container(name, settings, interval)
     logger.info("%s: %s", spec, "training and evaluation" if step == "run" else step)
     try:
         command = container_command(spec, name, provenance, script)
         run_monitored(command, name, monitor, settings)
         if not output.exists():
             raise RunFailedError(f"The container did not create {output.name}")
-        result = _read_json(output)
+        result = read_json(output)
         result["gpu_exclusivity"] = {
             **monitor.report(),
             "memory_used_before_mb": before.memory_used_mb,
         }
+        if step == "run":
+            result["pretrained_weights"] = weights
         write_json(result, output)
         _check_outputs(run_dir, settings, provenance["fingerprint"])
     except BaseException as error:
-        _set_aside(spec, settings, step, error, monitor)
+        set_aside(spec, settings, step, error, monitor)
         raise
     if not monitor.exclusive:
         logger.warning(
@@ -404,14 +473,18 @@ def plan(
     """Create the splits and determine the state of every run.
 
     Raises an error before anything is started if existing splits or results do
-    not match, or if a split is not one of ``confirmed_splits`` (if given).
+    not match, if a split is not one of ``confirmed_splits`` (if given), if weights
+    are missing, or if SimpleNet has not passed the comparison with the original.
     """
     git = git_state(settings.repo_root)
     if git["git_dirty"]:
         logger.warning("The code has uncommitted changes; results are marked dirty")
     models = {spec.model_name for spec in specs}
+    if SIMPLENET in models:
+        check_gate(settings.repo_root)
     code = {m: code_fingerprint(settings.repo_root, m) for m in models}
     images = {m: docker_image_id(settings.repo_root, m) for m in models}
+    weights = {m: check_weights(settings.repo_root, m) for m in models}
 
     manifests: Dict[tuple, Dict[str, Any]] = {}
     planned = {}
@@ -439,6 +512,7 @@ def plan(
         run_dir = settings.repo_root / spec.results_dir(settings.experiments_root)
         planned[spec] = {
             "state": run_state(run_dir, fingerprint),
+            "weights": weights[spec.model_name],
             "provenance": {
                 **git,
                 "docker_image_id": images[spec.model_name],
@@ -446,6 +520,41 @@ def plan(
             },
         }
     return planned
+
+
+def _prepare(dataset_id: str, settings: Settings) -> Optional[Dict[str, str]]:
+    """Check directories and data; return the confirmed splits if they are required."""
+    check_output_root(settings.repo_root, settings.splits_root, "splits")
+    experiments_dir = check_output_root(
+        settings.repo_root, settings.experiments_root, "experiments"
+    )
+    confirmed = None
+    if dataset_id in settings.reference_data_required:
+        confirmed = confirm_dataset(settings.repo_root, dataset_id)
+    dataset_dir = check_dataset_location(settings.repo_root, dataset_id)
+    validate_dataset(dataset_dir, dataset_id=dataset_id)
+    # Docker would create missing mount sources as root.
+    experiments_dir.mkdir(parents=True, exist_ok=True)
+    return confirmed
+
+
+def _complete(spec: RunSpec, settings: Settings, entry: Dict[str, Any]) -> bool:
+    """Execute the missing steps of a planned run; ``False`` if there are none."""
+    if entry["state"] == FINISHED:
+        logger.info("%s: finished with the same fingerprint, skipped", spec)
+        return False
+    for step in ("run", "profile") if entry["state"] == NEW else ("profile",):
+        _execute(spec, settings, entry["provenance"], entry["weights"], step)
+    return True
+
+
+def run_single(spec: RunSpec, settings: Settings) -> bool:
+    """Complete one run; return ``False`` if it was finished before.
+
+    All errors are passed on. ``summary.json`` is not written, see :func:`aggregate`.
+    """
+    confirmed = _prepare(spec.dataset_id, settings)
+    return _complete(spec, settings, plan([spec], settings, confirmed)[spec])
 
 
 def run_benchmark(
@@ -464,16 +573,18 @@ def run_benchmark(
     contains ``error`` instead of a summary. A busy GPU ends the whole benchmark.
     Datasets in ``settings.reference_data_required`` are refused with
     ReferenceDataError unless their data are those of the original benchmark.
+    SimpleNet is refused with SimpleNetGateError unless it has passed the comparison
+    with the official code; among several models, only its entry contains ``refused``.
     """
-    check_output_root(settings.repo_root, settings.splits_root, "splits")
-    experiments_dir = check_output_root(
-        settings.repo_root, settings.experiments_root, "experiments"
-    )
-    confirmed = None
-    if dataset_id in settings.reference_data_required:
-        confirmed = confirm_dataset(settings.repo_root, dataset_id)
-    dataset_dir = check_dataset_location(settings.repo_root, dataset_id)
-    validate_dataset(dataset_dir, dataset_id=dataset_id)
+    refused: Dict[str, Dict[str, Any]] = {}
+    if SIMPLENET in models and len(models) > 1:
+        try:
+            check_gate(settings.repo_root)
+        except SimpleNetGateError as error:
+            logger.error("%s Other methods are run.", error)
+            models = [model for model in models if model != SIMPLENET]
+            refused[SIMPLENET] = {"model_name": SIMPLENET, "refused": str(error)}
+    confirmed = _prepare(dataset_id, settings)
 
     specs = {
         (n_train, model): [
@@ -491,8 +602,6 @@ def run_benchmark(
         for n_train in n_train_values
         for model in models
     }
-    # Docker would create missing mount sources as root.
-    experiments_dir.mkdir(parents=True, exist_ok=True)
     planned = plan(
         [spec for group in specs.values() for spec in group], settings, confirmed
     )
@@ -501,16 +610,10 @@ def run_benchmark(
 
     summaries: Dict[int, Dict[str, Dict[str, Any]]] = {}
     for (n_train, model), group in specs.items():
-        results = summaries.setdefault(n_train, {})
+        results = summaries.setdefault(n_train, dict(refused))
         try:
             for spec in group:
-                state, provenance = planned[spec]["state"], planned[spec]["provenance"]
-                if state == FINISHED:
-                    logger.info("%s: finished with the same fingerprint, skipped", spec)
-                if state == NEW:
-                    _execute(spec, settings, provenance, "run")
-                if state != FINISHED:
-                    _execute(spec, settings, provenance, "profile")
+                _complete(spec, settings, planned[spec])
         except RunFailedError as error:
             logger.error("Skipping the remaining seeds of %s", model)
             results[model] = {"model_name": model, "error": f"{spec}: {error}"}
@@ -527,7 +630,7 @@ def aggregate_profiles(run_dirs: List[Path]) -> Dict[str, Dict[str, Any]]:
     A value is "N/A" if it is missing for any seed.
     """
     paths = [run_dir / PROFILE_FILE for run_dir in run_dirs]
-    profiles = [_read_json(path) if path.exists() else {} for path in paths]
+    profiles = [read_json(path) if path.exists() else {} for path in paths]
     result: Dict[str, Dict[str, Any]] = {"mean": {}, "std": {}}
     for name, keys in PROFILE_VALUES.items():
         values = profiles
@@ -552,6 +655,13 @@ def aggregate(
     root = check_output_root(
         settings.repo_root, settings.experiments_root, "experiments"
     )
+    run_dirs = [
+        get_results_dir(root, dataset_id, model_name, seed, preprocessing_mode, n_train)
+        for seed in seeds
+    ]
+    for run_dir in run_dirs:  # names a damaged file, unlike the function below
+        if (run_dir / RESULTS_FILE).exists():
+            read_json(run_dir / RESULTS_FILE)
     summary = aggregate_seeds(
         experiments_root=root,
         dataset_id=dataset_id,
@@ -560,10 +670,6 @@ def aggregate(
         preprocessing_mode=preprocessing_mode,
         n_train=n_train,
     )
-    run_dirs = [
-        get_results_dir(root, dataset_id, model_name, seed, preprocessing_mode, n_train)
-        for seed in seeds
-    ]
     summary["profile"] = aggregate_profiles(run_dirs)
     save_summary(summary, run_dirs[0].parent / "summary.json")
     return summary

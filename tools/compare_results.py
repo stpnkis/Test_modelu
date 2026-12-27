@@ -28,6 +28,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from benchmark.files import read_json
+
 CONFIG = REPO_ROOT / "benchmark" / "config.yaml"
 PATTERN = "*/*/mode=*/n_train=*/seed=*/results.json"
 
@@ -84,7 +88,7 @@ def errors_from_metrics(
 
 def read_run(path: Path) -> Dict[str, Any]:
     """Read the compared values and the configuration of a run."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path)
     metrics = data["metrics"]
     predictions = path.with_name("predictions.csv")
     if predictions.exists():
@@ -160,6 +164,13 @@ def format_table(rows: List[Dict[str, Any]]) -> str:
     )
 
 
+def _shown(root: Path) -> str:
+    """Return a path without the directories above the repository."""
+    root = root.resolve()
+    inside = root.is_relative_to(REPO_ROOT)
+    return root.relative_to(REPO_ROOT).as_posix() if inside else root.name
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare results with a reference")
     parser.add_argument("--reference", type=Path, default=Path("experiments"))
@@ -212,7 +223,8 @@ def main(argv: List[str] | None = None) -> int:
         print(f"  {model}: {tolerances[model] or 'none, differences are only shown'}")
     if args.save_json:
         args.save_json.parent.mkdir(parents=True, exist_ok=True)
-        report = {"reference": str(args.reference), "new": str(args.new), "runs": rows}
+        roots = {"reference": _shown(args.reference), "new": _shown(args.new)}
+        report = {**roots, "runs": rows}
         args.save_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 1 if problems else 0
 

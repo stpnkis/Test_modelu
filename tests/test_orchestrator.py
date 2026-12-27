@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -14,10 +15,18 @@ import pytest
 import yaml
 from PIL import Image
 
-from benchmark import orchestrator, provenance, run
+from benchmark import orchestrator, provenance, run, simplenet_gate
+from benchmark.files import DamagedFileError
 from benchmark.gpu_guard import GpuBusyError
-from benchmark.orchestrator import RunConflictError, Settings, run_benchmark
+from benchmark.orchestrator import (
+    IncompleteRunError,
+    RunConflictError,
+    Settings,
+    run_benchmark,
+)
 from benchmark.reference_data import ReferenceDataError, record_path
+from benchmark.simplenet_gate import SimpleNetGateError
+from benchmark.weights import WEIGHTS, WeightsError, check_weights
 from shared.dataset_registry import DATASET_CONFIGS, DatasetConfig
 from shared.split_manager import SplitExistsError
 from tests.smi import process, smi_xml
@@ -51,11 +60,22 @@ def env(tmp_path, monkeypatch):
         ),
     )
     repo = tmp_path / "repo"
-    model_dir = repo / "models" / "patchcore"
-    (model_dir / "src").mkdir(parents=True)
-    for name in ("Dockerfile", "docker-compose.yml", "requirements.txt", "README.md"):
-        (model_dir / name).write_text(name)
-    (model_dir / "src" / "run_benchmark.py").write_text("print()")
+    for model in ("patchcore", "simplenet"):
+        model_dir = repo / "models" / model
+        (model_dir / "src").mkdir(parents=True)
+        for name in (
+            "Dockerfile",
+            "docker-compose.yml",
+            "requirements.txt",
+            "README.md",
+        ):
+            (model_dir / name).write_text(name)
+        (model_dir / "src" / "run_benchmark.py").write_text("print()")
+        digest = hashlib.sha256(model.encode()).hexdigest()
+        weights = replace(WEIGHTS[model], pattern=f"{model}.pth", sha256=digest)
+        monkeypatch.setitem(WEIGHTS, model, weights)
+        (repo / "container_cache").mkdir(exist_ok=True)
+        (repo / "container_cache" / f"{model}.pth").write_text(model)
     (repo / "benchmark").mkdir()
     (repo / "benchmark" / "config.yaml").write_text("seeds: [42]")
     shutil.copytree(REPO_ROOT / "shared", repo / "shared")
@@ -105,10 +125,10 @@ def env(tmp_path, monkeypatch):
         )
 
         @staticmethod
-        def run(seeds=(42,), n_train=(2,), **changes):
+        def run(seeds=(42,), n_train=(2,), models=("patchcore",), **changes):
             return run_benchmark(
                 "tiny",
-                ["patchcore"],
+                list(models),
                 list(seeds),
                 list(n_train),
                 "baseline",
@@ -147,6 +167,7 @@ def test_complete_run(env):
     assert result["environment"]["git_sha"] == head
     assert result["environment"]["git_dirty"] is False
     assert result["environment"]["docker_image_id"] == "sha256:1234"
+    assert result["pretrained_weights"] == check_weights(env.root, "patchcore")
     assert set(result["fingerprint"]) == {
         "run_sha256",
         "config_sha256",
@@ -322,6 +343,40 @@ def test_incomplete_run_is_an_error(env, name):
     assert _snapshot(env.run_dir) == before
 
 
+@pytest.mark.parametrize("name", ["results.json", "detector.json", "profile.json"])
+def test_damaged_file_is_named(env, name):
+    """A file cut off by a power failure; the error says which step to repeat."""
+    env.run()
+    path = env.run_dir / name
+    if name == "detector.json":
+        (env.run_dir / "profile.json").unlink()  # otherwise it is not needed
+    path.write_text(path.read_text()[:-20])
+    with pytest.raises(IncompleteRunError, match=f"{name} is damaged") as error:
+        env.run()
+    assert error.value.step == ("profile" if name == "profile.json" else "run")
+    assert len(env.containers()) == 2
+
+
+def test_damaged_file_is_named_by_the_command_line(env, monkeypatch, capsys):
+    env.run()
+    path = env.run_dir / "results.json"
+    path.write_text(path.read_text()[:-20])
+    with pytest.raises(DamagedFileError, match="results.json is damaged"):
+        orchestrator.aggregate(
+            Settings(env.root, "splits_v2", "experiments_v2"),
+            *("tiny", "patchcore", [42], 2, "baseline"),
+        )
+
+
+def test_damaged_detector_is_found_before_the_profiling(env):
+    env.run()
+    (env.run_dir / "profile.json").unlink()
+    (env.run_dir / "detector.pt").write_bytes(b"")
+    with pytest.raises(IncompleteRunError, match="missing or damaged") as error:
+        env.run()
+    assert error.value.step == "run"
+
+
 def test_other_output_directory_allows_a_repetition(env):
     env.run()
     env.run(experiments_root="experiments_v2_repeat/run1")
@@ -430,6 +485,94 @@ def test_missing_image_is_explained(env):
     env.set_mode("no image")
     with pytest.raises(provenance.ProvenanceError, match="Build it with"):
         env.run()
+
+
+def test_container_is_stopped_after_the_time_limit(env):
+    env.set_mode("slow")
+    results = env.run(time_limit_s=0.5)
+    assert "exceeded" in results[2]["patchcore"]["error"]
+    assert not env.run_dir.exists()
+
+
+def test_output_of_the_containers_can_be_stored(env, tmp_path):
+    log = tmp_path / "run.log"
+    env.run(log_path=log)
+    assert "fake container" in log.read_text()
+
+
+# ── Pretrained weights ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("content", [None, "other"])
+def test_runs_need_the_expected_weights(env, content):
+    path = env.root / "container_cache" / "patchcore.pth"
+    path.unlink() if content is None else path.write_text(content)
+    message = "not in container_cache" if content is None else "not the expected file"
+    with pytest.raises(WeightsError, match=message):
+        env.run()
+    assert not env.containers()
+
+
+# ── Comparison of SimpleNet with the official code ───────────────────────────
+
+
+def _store_gate(env, passed=True, digest=None):
+    digest = digest or simplenet_gate.model_digest(env.root)
+    path = simplenet_gate.summary_path(env.root)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"passed": passed, "model_sha256": digest}))
+
+
+REFUSALS = {
+    "not done": (lambda env: None, "has not been done"),
+    "failed": (lambda env: _store_gate(env, passed=False), "not met the criterion"),
+    "other code": (lambda env: _store_gate(env, digest="x"), "implementation changed"),
+}
+
+
+@pytest.mark.parametrize("name", REFUSALS)
+def test_simplenet_needs_the_comparison_on_every_path(env, name, monkeypatch, capsys):
+    prepare, message = REFUSALS[name]
+    prepare(env)
+    # One method, one planned run, and all methods
+    with pytest.raises(SimpleNetGateError, match=message):
+        env.run(models=("simplenet",))
+    settings = Settings(env.root, "splits_v2", "experiments_v2")
+    spec = orchestrator.RunSpec(
+        "simplenet", "tiny", 42, 2, "baseline", "quantile", 0.98
+    )
+    with pytest.raises(SimpleNetGateError, match=message):
+        orchestrator.run_single(spec, settings)
+    assert not env.containers()
+    results = env.run(models=("simplenet", "patchcore"))[2]
+    assert message in results["simplenet"]["refused"]
+    assert results["patchcore"]["mean"]["auroc"] == 0.9
+    assert not [c for c in env.containers() if "models/simplenet" in c]
+
+    # Command line with --model and --all-models
+    monkeypatch.setattr(run, "REPO_ROOT", env.root)
+    monkeypatch.setattr(run, "get_dataset_config", lambda _: DATASET_CONFIGS["tiny"])
+    original = orchestrator.run_benchmark
+
+    def run_tiny(**arguments):
+        changes = {"reference_data_required": (), "run_interval_s": 0.2}
+        arguments["settings"] = replace(arguments["settings"], **changes)
+        models = [m for m in arguments["models"] if m in ("patchcore", "simplenet")]
+        return original(**{**arguments, "dataset_id": "tiny", "models": models})
+
+    monkeypatch.setattr(run, "run_benchmark", run_tiny)
+    command = ["--dataset", "bottle", "--seeds", "42"]
+    assert run.main([*command, "--model", "simplenet"]) == run.REFUSED
+    assert "NOT STARTED: SimpleNet is not run" in capsys.readouterr().err
+    assert run.main([*command, "--all-models"]) == run.REFUSED
+    assert "simplenet: NOT RUN" in capsys.readouterr().out
+    assert not [c for c in env.containers() if "models/simplenet" in c]
+
+
+def test_simplenet_is_run_after_the_comparison(env):
+    _store_gate(env)
+    results = env.run(models=("simplenet", "patchcore"))[2]
+    assert not [r for r in results.values() if "error" in r or "refused" in r]
 
 
 # ── Code hash ────────────────────────────────────────────────────────────────
@@ -555,9 +698,10 @@ def test_changed_split_directory_is_refused(env, confirmed):
 def test_refused_dataset_has_its_own_exit_code(env, monkeypatch, capsys):
     monkeypatch.setattr(run, "REPO_ROOT", env.root)
     arguments = ["--model", "patchcore", "--seeds", "42"]
-    assert run.main(["--dataset", "pcb1", *arguments]) == run.DATASET_REFUSED == 3
-    assert capsys.readouterr().err.startswith("NOT STARTED: pcb1 has not been")
-    assert run.main(["--dataset", "wood", *arguments]) == 2  # no images here
+    for dataset in ("bottle", "wood", "pcb1", "casting", "can", "vial"):
+        assert run.main(["--dataset", dataset, *arguments]) == run.REFUSED == 3
+        error = capsys.readouterr().err
+        assert error.startswith(f"NOT STARTED: {dataset} has not been compared")
 
 
 # ── Command line ─────────────────────────────────────────────────────────────
@@ -567,7 +711,6 @@ def test_refused_dataset_has_its_own_exit_code(env, monkeypatch, capsys):
     ("arguments", "code", "message"),
     [
         (["--dataset", "bottle", "--validate-only"], 2, "does not exist"),
-        (["--dataset", "bottle", "--model", "patchcore"], 2, "does not exist"),
         (
             ["--dataset", "wood", "--all-models", "--aggregate-only"]
             + ["--experiments-root", "experiments"],
@@ -619,7 +762,8 @@ def test_configuration_reaches_the_benchmark(extra, seeds, sizes, monkeypatch):
     assert call["settings"].display_limit_mb == 0
     assert call["settings"].experiments_root == "experiments_v2"
     assert call["settings"].splits_root == "splits_v2"
-    assert call["settings"].reference_data_required == ("pcb1",)
+    required = call["settings"].reference_data_required
+    assert set(required) == {"bottle", "wood", "pcb1", "casting", "can", "vial"}
 
 
 # ── Compose files ────────────────────────────────────────────────────────────
@@ -638,3 +782,9 @@ def test_compose_mounts(model):
         m for m in mounts if m.startswith(("../../experiments", "../../splits"))
     ]
     assert not [m for m in mounts if ".git" in m]
+    # Weights only from the cache, unless tools/model_weights.py fills it
+    assert service["network_mode"] == "${BENCHMARK_NETWORK:-none}"
+    (cache,) = [m for m in mounts if "container_cache" in m]
+    assert cache.endswith(":${BENCHMARK_CACHE_MODE:-ro}")
+    variable = "HF_HOME" if model == "patchcore" else "TORCH_HOME"
+    assert f"{variable}={cache.split(':')[1]}" in service["environment"]

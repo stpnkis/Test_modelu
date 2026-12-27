@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -111,31 +112,62 @@ def report_dimensions(root: Path) -> Dict[str, Counter]:
     return sizes
 
 
-def report_masks(root: Path) -> None:
-    """Print mask values and masks whose size differs from their image."""
+@dataclass
+class Masks:
+    """Properties of all masks of a dataset; the lists contain file names."""
+
+    count: int = 0
+    values: Counter = field(default_factory=Counter)
+    coverage: List[float] = field(default_factory=list)  # % of the image
+    empty: List[str] = field(default_factory=list)
+    wrong_size: List[str] = field(default_factory=list)
+    without_image: List[str] = field(default_factory=list)
+    images_without_mask: List[str] = field(default_factory=list)
+
+
+def read_masks(root: Path) -> Masks | None:
+    """Read all masks and compare them with their images; ``None`` without masks."""
     for images, masks in (
         ("nok", "masks"),
         ("test_public/bad", "test_public/ground_truth/bad"),
     ):
         if not (root / masks).is_dir():
             continue
+        result = Masks()
         defects = {p.stem: p for p in image_files(root / images)}
-        values: Counter = Counter()
-        empty, wrong_size, coverage = 0, 0, []
         for path in image_files(root / masks):
             with Image.open(path) as img:
                 mask, size = np.asarray(img), img.size
-            values.update(np.unique(mask).tolist())
-            empty += not mask.any()
-            coverage.append(100 * float((mask > 0).mean()))
-            image = defects.get(path.stem.removesuffix("_mask"))
-            if image is not None:
-                with Image.open(image) as img:
-                    wrong_size += img.size != size
-        print(f"  mask values: {sorted(values)[:10]} ({len(values)} different)")
-        print(f"  empty masks: {empty}, size different from the image: {wrong_size}")
-        if coverage:
-            print(f"  defect area: median {np.median(coverage):.2f} % of the image")
+            result.count += 1
+            result.values.update(np.unique(mask).tolist())
+            result.coverage.append(100 * float((mask > 0).mean()))
+            if not mask.any():
+                result.empty.append(path.name)
+            image = defects.pop(path.stem.removesuffix("_mask"), None)
+            if image is None:
+                result.without_image.append(path.name)
+                continue
+            with Image.open(image) as img:
+                if img.size != size:
+                    result.wrong_size.append(path.name)
+        result.images_without_mask = sorted(p.name for p in defects.values())
+        return result
+    return None
+
+
+def report_masks(root: Path) -> None:
+    """Print mask values and masks whose size differs from their image."""
+    masks = read_masks(root)
+    if masks is None:
+        return
+    values = sorted(masks.values)
+    print(f"  mask values: {values[:10]} ({len(values)} different)")
+    print(
+        f"  empty masks: {len(masks.empty)}, size different from the image: "
+        f"{len(masks.wrong_size)}"
+    )
+    if masks.coverage:
+        print(f"  defect area: median {np.median(masks.coverage):.2f} % of the image")
 
 
 def main(argv: List[str] | None = None) -> int:

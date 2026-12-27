@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Check that a dataset and its splits are those of the original benchmark.
+Check that the datasets and their splits are those of the original benchmark.
 
     python tools/check_reference_data.py --original /path/to/original/checkout
+    python tools/check_reference_data.py --original ... --dataset pcb1
 
 The original checkout has to contain ``datasets/``, ``splits/`` and ``experiments/``.
 It is only read. Compared are
@@ -14,7 +15,13 @@ It is only read. Compared are
 
 The outcome is stored in ``reference_check/data/<dataset>.json``. Datasets listed under
 ``reference_data_required`` in benchmark/config.yaml are not run until the check has
-passed. Exit code: 0 everything agrees, 1 at least one problem, 2 nothing compared.
+passed; a problem blocks only its own dataset.
+
+If an original split no longer exists, the test images are compared with the original
+predictions.csv instead. When they agree, the split passes with a warning. PCB1 is
+stricter: without the original split it does not pass.
+
+Exit code: 0 everything agrees, 1 at least one problem, 2 nothing compared.
 
 What the check cannot see: whether the images in the original checkout were replaced
 after the original runs. A note is printed if they are newer than the results.
@@ -47,12 +54,17 @@ from tools.inspect_dataset import describe_sizes, image_files
 
 CONFIG = yaml.safe_load((REPO_ROOT / "benchmark" / "config.yaml").read_text())
 SPLITS_ROOT = CONFIG["paths"]["splits_root"]
+# The split of PCB1 is not the published one, so only the original split proves it.
+ORIGINAL_SPLIT_REQUIRED = ("pcb1",)
 SUBSETS = {
     "train_ok": "train/ok",
     "val_ok": "val/ok",
     "test_ok": "test/ok",
     "test_nok": "test/nok",
 }
+
+
+NO_SPLIT = "the original split does not exist"
 
 
 def _examples(names: Iterable[str]) -> str:
@@ -111,7 +123,7 @@ def compare_images(original: Path, current: Path) -> List[str]:
 def compare_split(original: Path, current: Path, manifest: Dict[str, Any]) -> List[str]:
     """Compare an original split with the current one, including the image order."""
     if not (original / "manifest.json").exists():
-        return ["the original split does not exist"]
+        return [NO_SPLIT]
     files = json.loads((original / "manifest.json").read_text())["files"]
     problems = []
     for subset, subdir in SUBSETS.items():
@@ -190,6 +202,7 @@ def check(original: Path, dataset_id: str) -> Dict[str, Any]:
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "passed": False,
         "problems": [],
+        "warnings": [],
         "notes": [],
         "dataset_sha256": None,
         "splits": {},
@@ -242,6 +255,13 @@ def check(original: Path, dataset_id: str) -> Dict[str, Any]:
         )
         count, different = compare_predictions(sorted(predictions), manifest)
         found += different
+        replaced = found == [NO_SPLIT] and count > 0
+        if replaced and dataset_id not in ORIGINAL_SPLIT_REQUIRED:
+            record["warnings"].append(
+                f"{name}: {NO_SPLIT}; its test images agree with {count} original "
+                f"prediction files"
+            )
+            found = []
         record["prediction_files"] += count
         record["dataset_sha256"] = manifest["dataset_sha256"]
         if not found:
@@ -262,6 +282,26 @@ def check(original: Path, dataset_id: str) -> Dict[str, Any]:
     return record
 
 
+def check_and_store(original: Path, dataset_id: str) -> Dict[str, Any]:
+    """Check one dataset, store the record that allows its runs and print it."""
+    record = check(original, dataset_id)
+    path = record_path(REPO_ROOT, dataset_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    print()
+    for title, key in (("NOTE", "notes"), ("WARNING", "warnings")):
+        for text in record[key]:
+            print(f"  {title} {text}")
+    for problem in record["problems"]:
+        print(f"  PROBLEM {problem}")
+    decision = "the same data" if record["passed"] else "NOT CONFIRMED"
+    print(f"{dataset_id}: {decision}. Saved: {path.relative_to(REPO_ROOT)}")
+    if not record["passed"] and dataset_id in CONFIG["reference_data_required"]:
+        print(f"Runs of {dataset_id} are refused; other datasets are not affected.")
+    print()
+    return record
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Compare a dataset and its splits with the original benchmark",
@@ -269,28 +309,16 @@ def main(argv: List[str] | None = None) -> int:
         epilog=__doc__,
     )
     parser.add_argument("--original", type=Path, required=True)
-    parser.add_argument("--dataset", choices=sorted(DATASET_CONFIGS), default="pcb1")
+    names = list(DATASET_CONFIGS)
+    parser.add_argument("--dataset", nargs="+", choices=names, default=names)
     args = parser.parse_args(argv)
 
     original = args.original.expanduser().resolve()
     if not original.is_dir() or original == REPO_ROOT.resolve():
         print("--original has to be another existing checkout", file=sys.stderr)
         return 2
-    record = check(original, args.dataset)
-    path = record_path(REPO_ROOT, args.dataset)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-
-    print()
-    for note in record["notes"]:
-        print(f"  NOTE {note}")
-    for problem in record["problems"]:
-        print(f"  PROBLEM {problem}")
-    decision = "the same data" if record["passed"] else "NOT CONFIRMED"
-    print(f"{args.dataset}: {decision}. Saved: {path.relative_to(REPO_ROOT)}")
-    if not record["passed"] and args.dataset in CONFIG["reference_data_required"]:
-        print(f"Runs of {args.dataset} are refused; other datasets are not affected.")
-    return 0 if record["passed"] else 1
+    passed = [check_and_store(original, dataset)["passed"] for dataset in args.dataset]
+    return 0 if all(passed) else 1
 
 
 if __name__ == "__main__":

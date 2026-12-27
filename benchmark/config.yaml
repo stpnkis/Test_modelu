@@ -26,7 +26,7 @@ paths:
 
 # Runs of these datasets start only after tools/check_reference_data.py has confirmed
 # that images and splits are those of the original benchmark.
-reference_data_required: ["pcb1"]
+reference_data_required: ["bottle", "wood", "pcb1", "casting", "can", "vial"]
 
 # Separate profiling of the saved detector (batch size 1)
 profiling:
